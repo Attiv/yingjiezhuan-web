@@ -51,6 +51,18 @@ python3 tools/make_original_assets.py <EXTRACT> <PACK>     # 单关素材（早�
 python3 tools/make_assets.py <四样素材的路径>               # 旧版：换回不含原版素材的 CC0/公有领域画面
 ```
 
+## Android 离线安装包
+
+安装 APK 后即可断网游玩，地图、人物、音乐、音效和字体均在安装包内，不申请联网权限。支持 Android 8.0 及以上，使用手机自带的 Android System WebView。存档保存在应用本地，卸载前请通过「导出存档」备份；网页与 APK 的本地存档各自独立，可用导入／导出迁移。
+
+本机安装 JDK 17、Android SDK Platform 36 和 Build-Tools 36.0.0，设置 `ANDROID_HOME` 后运行：
+
+```bash
+npm run apk
+```
+
+生成的已签名安装包在 `releases/yingjiezhuan-<版本>.apk`。首次构建会在 `~/.android/yingjiezhuan/` 生成发布密钥和密码文件，请私下备份；后续构建复用同一密钥，才能覆盖安装并保留存档。可用 `YJZ_SIGNING_DIR` 指定另一个私有密钥目录；密钥、密码及 APK 均不提交到 Git。首次构建可能需要联网下载 Gradle／Android 构建依赖，手机游玩不需要联网。
+
 ## 打赏入口
 
 标题页和战场系统菜单提供「支持作者」。将真实微信／支付宝收款码分别放到 `src/assets/support/wechat.png`、`src/assets/support/alipay.png` 后重新构建，即可显示并保存图片；也支持 JPG、JPEG 和 WebP。只放一张就只显示对应方式，未配置时显示准备中。详见 [收款码说明](src/assets/support/README.md)。

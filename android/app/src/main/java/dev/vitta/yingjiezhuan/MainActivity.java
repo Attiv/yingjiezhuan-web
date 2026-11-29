@@ -1,0 +1,195 @@
+package dev.vitta.yingjiezhuan;
+
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.util.Base64;
+import android.util.Log;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Toast;
+import androidx.webkit.WebViewAssetLoader;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+import androidx.activity.ComponentActivity;
+import androidx.activity.OnBackPressedCallback;
+import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import org.json.JSONObject;
+
+public final class MainActivity extends ComponentActivity {
+    private static final String ORIGIN = "https://appassets.androidplatform.net";
+    private static final int IMPORT_FILE = 1, EXPORT_FILE = 2;
+    private WebView webView;
+    private ValueCallback<Uri[]> fileCallback;
+    private byte[] pendingExport;
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        webView = new WebView(this);
+        webView.setBackgroundColor(0xff0c1430);
+        setContentView(webView);
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setBlockNetworkLoads(true);
+        WebViewAssetLoader assets = new WebViewAssetLoader.Builder()
+            .addPathHandler("/", new WebViewAssetLoader.AssetsPathHandler(this)).build();
+        String bridge = readBridge();
+        webView.setWebViewClient(new WebViewClient() {
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if (isLocal(uri)) {
+                    WebResourceResponse response = assets.shouldInterceptRequest(uri);
+                    if (response != null) return response;
+                }
+                return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found",
+                    Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
+            }
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return !isLocal(request.getUrl());
+            }
+            @Override public void onPageFinished(WebView view, String url) {
+                if (isLocal(Uri.parse(url))) view.evaluateJavascript(bridge, null);
+            }
+        });
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (fileCallback != null) fileCallback.onReceiveValue(null);
+                fileCallback = callback;
+                try {
+                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+                        .addCategory(Intent.CATEGORY_OPENABLE);
+                    startActivityForResult(intent, IMPORT_FILE);
+                } catch (Exception error) {
+                    fileCallback.onReceiveValue(null);
+                    fileCallback = null;
+                    notice("无法打开文件选择器。");
+                }
+                return true;
+            }
+        });
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(webView, "AndroidFiles", Collections.singleton(ORIGIN),
+                (view, message, origin, mainFrame, reply) -> {
+                    if (mainFrame && ORIGIN.equals(origin.toString())) exportFile(message.getData());
+                });
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                WebViewCompat.addDocumentStartJavaScript(webView, bridge, Collections.singleton(ORIGIN));
+            }
+        } else {
+            notice("请更新 Android System WebView，以支持存档导出和图片保存。");
+        }
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() { handleBack(); }
+        });
+        webView.loadUrl(ORIGIN + "/index.html");
+    }
+
+    private boolean isLocal(Uri uri) {
+        return "https".equals(uri.getScheme()) && "appassets.androidplatform.net".equals(uri.getAuthority());
+    }
+
+    private String readBridge() {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                getAssets().open("android-bridge.js"), StandardCharsets.UTF_8))) {
+            StringBuilder script = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) script.append(line).append('\n');
+            return script.toString();
+        } catch (Exception error) { throw new IllegalStateException("Missing Android file bridge", error); }
+    }
+
+    private void exportFile(String message) {
+        if (pendingExport != null) { notice("请先完成当前文件保存。"); return; }
+        try {
+            if (message == null || message.length() > 15 * 1024 * 1024) throw new IllegalArgumentException();
+            JSONObject file = new JSONObject(message);
+            byte[] bytes = Base64.decode(file.getString("data"), Base64.DEFAULT);
+            if (bytes.length > 10 * 1024 * 1024) throw new IllegalArgumentException();
+            String name = file.getString("name").replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
+            if (name.trim().isEmpty() || name.length() > 160) throw new IllegalArgumentException();
+            String mime = file.optString("mime", "application/octet-stream");
+            if (!mime.startsWith("image/")) mime = "application/octet-stream";
+            pendingExport = bytes;
+            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(mime).putExtra(Intent.EXTRA_TITLE, name), EXPORT_FILE);
+        } catch (Exception error) {
+            pendingExport = null;
+            Log.e("Yingjiezhuan", "File export failed", error);
+            notice("保存失败，请重试。");
+        }
+    }
+
+    @Override public void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
+        if (request == IMPORT_FILE && fileCallback != null) {
+            fileCallback.onReceiveValue(uri == null ? null : new Uri[] { uri });
+            fileCallback = null;
+        }
+        if (request == EXPORT_FILE) {
+            byte[] bytes = pendingExport;
+            pendingExport = null;
+            if (uri == null || bytes == null) return;
+            new Thread(() -> {
+                try (OutputStream stream = getContentResolver().openOutputStream(uri)) {
+                    if (stream == null) throw new IllegalStateException("No output stream");
+                    stream.write(bytes);
+                    runOnUiThread(() -> notice("文件已保存。"));
+                } catch (Exception error) {
+                    Log.e("Yingjiezhuan", "File write failed", error);
+                    runOnUiThread(() -> notice("保存失败，请检查存储空间后重试。"));
+                }
+            }, "save-file").start();
+        }
+    }
+
+    private void handleBack() {
+        webView.evaluateJavascript("(() => { const d = document.querySelector('dialog[open]');"
+            + "if (d) { d.close(); return true; }"
+            + "if (document.querySelector('#menu:not([hidden]),#save-list:not([hidden]),#guide:not([hidden]),#trainer:not([hidden]),#gate:not([hidden]),#talk:not([hidden])')) {"
+            + "document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape',bubbles:true})); return true; } return false; })()",
+            handled -> { if (!"true".equals(handled)) new AlertDialog.Builder(this).setTitle("退出游戏？")
+                .setMessage("退出前请确认已存档。").setNegativeButton("继续游戏", null)
+                .setPositiveButton("退出", (dialog, which) -> finish()).show(); });
+    }
+
+    @Override public void onWindowFocusChanged(boolean focus) {
+        super.onWindowFocusChanged(focus);
+        if (!focus) return;
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                controller.hide(WindowInsets.Type.systemBars());
+                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            }
+        } else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
+            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+    }
+    @Override protected void onPause() { webView.onPause(); webView.pauseTimers(); super.onPause(); }
+    @Override protected void onResume() { super.onResume(); webView.onResume(); webView.resumeTimers(); }
+    @Override protected void onDestroy() {
+        if (fileCallback != null) fileCallback.onReceiveValue(null);
+        webView.destroy();
+        super.onDestroy();
+    }
+    private void notice(String text) { Toast.makeText(this, text, Toast.LENGTH_LONG).show(); }
+}
