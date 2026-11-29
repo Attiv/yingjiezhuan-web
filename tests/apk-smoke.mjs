@@ -52,19 +52,29 @@ const wait = async fn => {
   for (let i = 0; i < 300; i++) { if (await evaluate(fn)) return; await delay(100); }
   throw new Error(`WebView condition timed out: ${fn}`);
 };
-const tap = async selector => {
+const tap = async (selector, hold = 0) => {
   const point = await evaluate(s => {
     const element = document.querySelector(s);
+    if (!element?.getClientRects().length) return null;
     element.scrollIntoView({ block: 'nearest' });
     const r = element.getBoundingClientRect();
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   }, selector);
+  if (!point) return;
   await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+  if (hold) await delay(hold);
   await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
 };
 try {
   const capabilities = await evaluate(() => ({ secure: isSecureContext, crypto: !!crypto.subtle, files: !!window.AndroidFiles }));
   assert.deepEqual(capabilities, { secure: true, crypto: true, files: true });
+  const tokenSize = await evaluate(async () => {
+    const image = new Image();
+    image.src = '/assets/tokens.png';
+    await image.decode();
+    return [image.naturalWidth, image.naturalHeight];
+  });
+  assert.ok(Math.max(...tokenSize) <= 4096, `Battlefield sprites exceed a 4096 px GPU texture limit: ${tokenSize.join('×')}`);
   const dist = fileURLToPath(new URL('../dist/', import.meta.url));
   const files = [];
   const walk = path => { for (const entry of readdirSync(path, { withFileTypes: true })) {
@@ -86,16 +96,30 @@ try {
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
   await send('Page.reload');
   await wait(() => !!document.querySelector('[data-go="start"]'));
+  await tap('[data-go="support"]');
+  await wait(() => document.querySelector('#support').open);
+  await tap('#support-intro', 750);
+  const press = await evaluate(() => {
+    const text = document.querySelector('#support-intro');
+    return {
+      selection: getComputedStyle(text).userSelect,
+      selected: String(getSelection()),
+      contextMenuCanceled: !text.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })),
+    };
+  });
+  assert.deepEqual(press, { selection: 'none', selected: '', contextMenuCanceled: true });
+  await tap('#support form button');
   await tap('[data-go="start"]');
   let battle = false;
-  for (let i = 0; i < 700; i++) {
+  const battleDeadline = Date.now() + 300_000;
+  while (Date.now() < battleDeadline) {
     const next = await evaluate(() => {
       const visible = selector => { const e = document.querySelector(selector); return e && e.getClientRects().length ? selector : null; };
       if (document.querySelector('#screen').hidden && document.querySelector('#talk').hidden && document.querySelector('#sys button:not([data-sfx]):not(:disabled)')) return 'battle';
-      return ['#screen .chapter', '#talk .ask button:first-child', '#talk:not([hidden])', '[data-go="camp-go"]', '[data-go="deploy"]', '[data-go="auto"]', '[data-go="battle"]', '.actor[data-who="1"]'].map(visible).find(Boolean);
+      return ['#screen .chapter', '#talk .ask button:first-child', '#talk:not([hidden])', '[data-go="camp-go"]', '[data-go="deploy"]', '[data-go="battle"]:enabled', '[data-go="auto"]', '.actor[data-who="1"]'].map(visible).find(Boolean);
     });
     if (next === 'battle') { battle = true; break; }
-    if (next) { await tap(next); if (next === '[data-go="auto"]') await tap('[data-go="battle"]'); }
+    if (next) await tap(next);
     await delay(70);
   }
   assert.ok(battle, 'The bundled campaign must reach its first playable battle.');

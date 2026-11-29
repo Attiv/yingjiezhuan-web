@@ -75,7 +75,7 @@ export class BattleScene extends Phaser.Scene {
   private map?: Phaser.GameObjects.Image;
   private mirror = true; // 棋子图本身朝右，朝左靠镜像；占位棋子上写着字，不镜像
   private perUnit = false; // 占位棋子按部队序号取帧；原版棋子图按兵种与阵营取帧
-  private tokenColumns = TOKEN_COLUMNS; // 从实际贴图读取列数，兼容旧版39列资源
+  private tokenColumns = TOKEN_COLUMNS; // 每组动作的逻辑列数，不是紧凑图集的物理宽度
   private hp = new Map<number, number>(); // 画面上显示的兵力：事件一条条播，数字跟着一步步变
   private breath = new Map<number, number>(); // 每个棋子上一次的待机帧，错开相位
   private moving = new Set<number>();
@@ -327,7 +327,12 @@ export class BattleScene extends Phaser.Scene {
     actors.forEach((ac) => this.prepare(ac));
     this.mirror = this.textures.exists(tokKey);
     this.perUnit = !this.mirror;
-    if (this.mirror) this.tokenColumns = Math.round(this.textures.get(tokKey).getSourceImage().width / CELL);
+    if (this.mirror) {
+      const texture = this.textures.get(tokKey);
+      // 帧号连续，紧凑排版不影响编号；不足 188 帧的旧图集仍按原宽度取列。
+      this.tokenColumns = texture.frameTotal - 1 >= TOKEN_COLUMNS * 4
+        ? TOKEN_COLUMNS : Math.round(texture.getSourceImage().width / CELL);
+    }
     this.placeholders(b, mapKey, tokKey);
     this.map?.destroy();
     this.map = this.add.image(0, 0, mapKey).setOrigin(0).setDisplaySize(b.w * CELL, b.h * CELL);
@@ -511,8 +516,8 @@ export class BattleScene extends Phaser.Scene {
     return this.tokens.get(slot)!;
   }
 
-  /** 棋子帧号：原版 HEXZCHR 每个兵种是站立 / 行走两帧，图集按行铺开：
-   * 0 站立、1 行走、2 已行动站立、3 已行动行走。普通列 = 兵种×2+阵营，专属列见 tokenColumn。 */
+  /** 棋子帧号按动作分组：0 站立、1 行走、2 已行动站立、3 已行动行走。
+   * 普通列 = 兵种×2+阵营，专属列见 tokenColumn。 */
   private frameOf(u: Unit, acted: boolean, walking = false) {
     if (this.perUnit) return this.b.units.findIndex((v) => v.slot === u.slot) + (acted ? this.b.units.length : 0);
     const row = (acted ? 2 : 0) + (walking ? 1 : 0);

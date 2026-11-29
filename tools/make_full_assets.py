@@ -8,7 +8,7 @@
 产出：
   maps/           58 张战场图（3 倍整数放大）+ 15 张地形被改变时的补丁图
   faces/          240 张 64×80 武将头像（FACEDAT 原样）
-  tokens.png      47 列 × 4 行，各 96×96：站立 / 行走 / 已行动站立 / 已行动行走
+  tokens.png      188 帧，各 96×96，紧凑排成 16 列：站立 / 行走 / 已行动站立 / 已行动行走
                   （原版 HEXZCHR 每个兵种图标是 32×64 上下两帧，正好是走路的交替帧）
   pictures/       31 张事件插画
   duel/           单挑动画图（15 帧 96×96）与 10 张单挑地形背景
@@ -161,12 +161,13 @@ def make_tokens(ex: Path) -> None:
         g = im.convert("L").point(lambda v: int(28 + v * 0.45))
         return Image.merge("RGBA", (g, g, g, im.getchannel("A")))
 
-    sheet = Image.new("RGBA", (S * cols, S * 4), (0, 0, 0, 0))
+    # 保留原帧号，减少图集宽度，避免超过移动设备的 GPU 纹理上限。
+    sheet_cols = 16
+    sheet = Image.new("RGBA", (S * sheet_cols, S * math.ceil(cols * 4 / sheet_cols)))
     for i, (a, w) in enumerate(zip(idle, walk)):
-        sheet.paste(a, (i * S, 0))
-        sheet.paste(w, (i * S, S))
-        sheet.paste(grey(a), (i * S, S * 2))
-        sheet.paste(grey(w), (i * S, S * 3))
+        for row, frame in enumerate((a, w, grey(a), grey(w))):
+            y, x = divmod(row * cols + i, sheet_cols)
+            sheet.paste(frame, (x * S, y * S))
     sheet.save(OUT / "tokens.png")
 
 

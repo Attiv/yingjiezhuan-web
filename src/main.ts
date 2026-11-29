@@ -2363,6 +2363,9 @@ let mapScale = 1;
 
 /** 仍用原版内部坐标；安全区、浏览器工具栏和触屏操作条只影响外层可用空间。 */
 const touchLayout = matchMedia('(pointer: coarse)');
+document.addEventListener('contextmenu', (e) => {
+  if (touchLayout.matches && e.target instanceof Element && !e.target.closest('input, textarea, [contenteditable]')) e.preventDefault();
+});
 function closeTouchSystem() {
   document.body.classList.remove('system-open');
   $('touch-system').setAttribute('aria-expanded', 'false');
