@@ -22,6 +22,7 @@ import { initScript, scriptLabel, toggleScript } from './zh';
 import { compileStory } from './story-source';
 import { makeSaveArchive, parseSaveArchive } from './save-archive';
 import { decryptSaveText, encryptSaveText, EncryptedSaveStorage, isEncryptedSaveText } from './save-crypto';
+import { isSupportOpen, openSupport } from './support';
 
 
 const SAVE_KEY = 'yjz.save.v3'; // 流程进度 + 战斗状态
@@ -362,7 +363,7 @@ $('talk').addEventListener('click', (e) => {
 // 整屏点击转给当前对白，捕获阶段拦住后面的场景人物和按钮。
 document.addEventListener('click', (e) => {
   const el = $('talk');
-  if (!e.isTrusted || el.hidden || el.contains(e.target as Node) || gateOpen || trainerOpen || guideOpen || saveListEl()?.hidden === false) return;
+  if (!e.isTrusted || el.hidden || el.contains(e.target as Node) || gateOpen || trainerOpen || guideOpen || isSupportOpen() || saveListEl()?.hidden === false) return;
   e.preventDefault();
   e.stopPropagation();
   el.click();
@@ -1171,10 +1172,10 @@ function openMenu(items: Item[], u: Unit, wide = false) {
   el.hidden = false;
   const cam = scene.cameras.main;
   const w = el.offsetWidth;
-  const cell = CELL / RES; // 菜单按舞台单位摆，贴在部队右侧，放不下就放左侧
-  const left = (u.x * CELL - cam.scrollX) / RES + cell + 2;
-  el.style.left = `${Math.max(8, Math.min(VIEW_W - w - 8, left + w > VIEW_W ? left - cell - w - 4 : left))}px`;
-  el.style.top = `${Math.max(0, Math.min(VIEW_H - el.offsetHeight, (u.y * CELL - cam.scrollY) / RES))}px`;
+  const cell = CELL / RES * mapScale; // 菜单贴着缩放后的部队，放不下就放左侧。
+  const left = (u.x * CELL - cam.scrollX) / RES * mapScale + cell + 2;
+  el.style.left = `${Math.max(8, Math.min(viewW - w - 8, left + w > viewW ? left - cell - w - 4 : left))}px`;
+  el.style.top = `${Math.max(0, Math.min(viewH - el.offsetHeight, (u.y * CELL - cam.scrollY) / RES * mapScale))}px`;
   (el.querySelector('button:not(:disabled)') as HTMLElement | null)?.focus();
 }
 const closeMenu = () => ($('menu').hidden = true);
@@ -2030,6 +2031,7 @@ $('screen').addEventListener('click', (e) => {
   if (go === 'load') openSaveList('load');
   if (go === 'import') openSaveList('load');
   if (go === 'script') toggleScriptMode();
+  if (go === 'support') openSupport();
   if (go === 'title') showTitle();
 });
 
@@ -2044,6 +2046,7 @@ function showTitle(note = '') {
     `<div class="row"><button class="btn" data-go="start">開始新遊戲</button><button class="btn" data-go="load"${hasSaves() ? '' : ' disabled'}>讀取存檔</button>` +
     '<button class="btn" data-go="import">导入存档</button>' +
     `<button class="btn" data-go="script" data-script-label>${scriptLabel()}</button></div>` +
+    '<button class="btn title-support" data-go="support">支持作者</button>' +
     (note ? `<p class="sub" style="margin:10px 0 0">${esc(note)}</p>` : ''));
 }
 function closeGuide() {
@@ -2310,6 +2313,7 @@ const sysButtons: [string, string, () => void][] = [
   }],
   ['存档', '', () => openSaveList('save')],
   ['读档', '', () => mode === 'idle' && openSaveList('load')],
+  ['支持作者', 'support-toggle wide', openSupport],
 ];
 $('sys').replaceChildren(...sysButtons.map(([label, cls, on]) => {
   const btn = document.createElement('button');
@@ -2327,6 +2331,7 @@ $('sys').replaceChildren(...sysButtons.map(([label, cls, on]) => {
 initScript();
 
 document.addEventListener('keydown', (e) => {
+  if (isSupportOpen()) return;
   if (e.key === 'Escape' && guideOpen) return closeGuide();
   if (e.key === 'Escape' && saveListEl()?.hidden === false) return closeSaveList();
   if (e.key === 'Escape' && trainerOpen) return closeTrainer();
@@ -2352,6 +2357,9 @@ const game = new Phaser.Game({
   banner: false,
   scene: BattleScene,
 });
+let viewW = VIEW_W;
+let viewH = VIEW_H;
+let mapScale = 1;
 
 /** 仍用原版内部坐标；安全区、浏览器工具栏和触屏操作条只影响外层可用空间。 */
 const touchLayout = matchMedia('(pointer: coarse)');
@@ -2381,25 +2389,53 @@ function fit() {
   const safe = getComputedStyle($('safe-area'));
   const [left, right, top, bottom] = [safe.paddingLeft, safe.paddingRight, safe.paddingTop, safe.paddingBottom].map(parseFloat);
   const touch = touchLayout.matches;
+  const portrait = touch && height > width;
+  const inBattle = $('screen').hidden || $('screen').classList.contains('over-battle');
+  const overlaysOpen = saveListEl()?.hidden === false || trainerOpen || guideOpen || gateOpen;
+  const compact = touch && !portrait && inBattle && $('duelplay').hidden && !overlaysOpen;
+  const portraitBattle = portrait && inBattle && $('duelplay').hidden && !overlaysOpen;
   document.body.classList.toggle('touch', touch);
-  document.body.classList.toggle('portrait', touch && height > width);
+  document.body.classList.toggle('portrait', portrait);
+  document.body.classList.toggle('compact-battle', compact);
+  document.body.classList.toggle('portrait-battle', portraitBattle);
   const sys = $('sys');
   if (touch && sys.parentElement !== document.body) document.body.append(sys);
   else if (!touch && sys.parentElement !== $('side')) { $('side').append(sys); closeTouchSystem(); }
   const availableW = Math.max(1, width - left - right);
-  const availableH = Math.max(1, height - top - bottom - (touch ? 56 : 0) - (touch && height > width ? 32 : 0));
-  const compact = touch && width > height && $('screen').hidden && $('duelplay').hidden && saveListEl()?.hidden !== false && !trainerOpen && !guideOpen && !gateOpen;
-  document.body.classList.toggle('compact-battle', compact);
-  const stageH = compact ? 384 : 480;
-  const s = Math.min(availableW / 640, availableH / stageH);
+  const availableH = Math.max(1, height - top - bottom - ((compact || portraitBattle) ? 56 : 0) - (portrait ? 32 : 0));
+  const s = portraitBattle ? availableW / 640 : compact ? Math.min(availableH / VIEW_H, availableW / (VIEW_W + 252)) : Math.min(availableW / 640, availableH / 480);
+  const stageH = compact ? VIEW_H : portrait ? Math.max(480, availableH / s) : 480;
+  const stageW = compact ? availableW / s : 640;
+  const mapW = compact ? Math.max(416, stageW - 252) : portraitBattle ? 640 : 416;
+  const mapH = portraitBattle ? Math.min(stageH - 360, Math.max(500, stageH * 0.54)) : VIEW_H;
+  viewW = mapW;
+  viewH = mapH;
+  // 手机一格保持 48 个屏幕像素；缩小的是可见地图范围，人物不随舞台缩小。
+  mapScale = compact || portraitBattle ? 1.5 / s : 1;
   const st = $('stage').style;
+  st.width = `${stageW}px`;
+  st.height = `${stageH}px`;
+  st.setProperty('--stage-width', `${stageW}px`);
+  st.setProperty('--stage-height', `${stageH}px`);
+  st.setProperty('--map-width', `${mapW}px`);
+  st.setProperty('--map-height', `${mapH}px`);
   st.setProperty('--stage-scale', String(s));
   st.setProperty('--touch-size', `${44 / s}px`);
   st.setProperty('--touch-font', `${14 / s}px`);
   st.transform = `scale(${s})`;
-  st.left = `${x + left + (availableW - 640 * s) / 2}px`;
-  st.top = `${y + top + (availableH - stageH * s) / 2}px`;
-  game.scale.refresh();
+  st.left = `${x + left + (availableW - stageW * s) / 2}px`;
+  st.top = `${y + top + (portrait ? 32 : 0) + (availableH - stageH * s) / 2}px`;
+  const canvasW = Math.round(mapW * RES / mapScale), canvasH = Math.round(mapH * RES / mapScale);
+  const cam = scene?.cameras.main;
+  const center = cam ? [cam.scrollX + cam.width / 2, cam.scrollY + cam.height / 2] : null;
+  if (game.scale.zoom !== mapScale / RES) game.scale.setZoom(mapScale / RES);
+  if (game.canvas.width !== canvasW || game.canvas.height !== canvasH) {
+    game.scale.resize(canvasW, canvasH);
+    if (cam && center && inBattle) cam.centerOn(center[0], center[1]);
+  }
+  else game.scale.refresh();
+  game.canvas.style.width = `${mapW}px`;
+  game.canvas.style.height = `${mapH}px`;
 }
 addEventListener('resize', fit);
 visualViewport?.addEventListener('resize', fit);
@@ -2462,7 +2498,7 @@ game.events.once('ready', () => {
     scene.onCell = (x, y) => void onCell(x, y);
     scene.onCancel = cancel;
     // 下令菜单、对白与演出进行中锁定手动镜头，避免菜单脱离部队或抢过自动跟随。
-    scene.canPan = () => (mode === 'idle' || mode === 'unit' || mode === 'target') && !answer && !trainerOpen && !gateOpen && $('screen').hidden && saveListEl()?.hidden !== false && !document.body.classList.contains('system-open');
+    scene.canPan = () => (mode === 'idle' || mode === 'unit' || mode === 'target') && !answer && !trainerOpen && !gateOpen && !isSupportOpen() && $('screen').hidden && saveListEl()?.hidden !== false && !document.body.classList.contains('system-open');
     scene.onCameraChange = () => scene.drawMinimap(minimap);
     let minimapAt = 0;
     scene.events.on('postupdate', () => {

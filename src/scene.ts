@@ -14,7 +14,6 @@ export const RES = 3;
 export const CELL = 32 * RES;
 export const VIEW_W = 416; // 舞台单位
 export const VIEW_H = 384;
-const [VW, VH] = [VIEW_W * RES, VIEW_H * RES];
 const FONT = { fontFamily: '"Pixel", monospace', fontSize: '36px', stroke: '#000000', strokeThickness: 6 };
 const FX = ['slash_03', 'scratch_01', 'trace_06', 'flame_05', 'flame_06', 'smoke_04', 'star_06', 'circle_02', 'circle_05', 'twirl_01', 'scorch_01'];
 /** 原版 MAIN.EXE 的 16 色 VGA 调色板（slot 1）：黑、橙、绿、金、亮蓝。特效贴图是白色剪影，运行时染成这几种原版色。 */
@@ -97,6 +96,9 @@ export class BattleScene extends Phaser.Scene {
   private gesture?: { id: number; x: number; y: number; scrollX: number; scrollY: number; dragging: boolean };
   private cameraPosition = '';
 
+  private get viewW() { return this.game.canvas.width; }
+  private get viewH() { return this.game.canvas.height; }
+
   constructor() {
     super('battle');
   }
@@ -115,7 +117,7 @@ export class BattleScene extends Phaser.Scene {
     const canvas = this.game.canvas;
     const position = (e: PointerEvent) => {
       const r = canvas.getBoundingClientRect();
-      return { x: (e.clientX - r.left) * VW / r.width, y: (e.clientY - r.top) * VH / r.height };
+      return { x: (e.clientX - r.left) * this.viewW / r.width, y: (e.clientY - r.top) * this.viewH / r.height };
     };
     const down = (e: PointerEvent) => {
       if (e.button === 2) { this.clearGesture(); return this.onCancel(); }
@@ -134,7 +136,7 @@ export class BattleScene extends Phaser.Scene {
       if (g) {
         // 阈值按实际屏幕像素计算，舞台放大或缩小时手感保持一致。
         const r = canvas.getBoundingClientRect();
-        if (!g.dragging && Math.hypot((p.x - g.x) * r.width / VW, (p.y - g.y) * r.height / VH) >= 7) {
+        if (!g.dragging && Math.hypot((p.x - g.x) * r.width / this.viewW, (p.y - g.y) * r.height / this.viewH) >= 7) {
           g.dragging = true;
           if (this.canPan()) canvas.classList.add('dragging');
         }
@@ -149,8 +151,8 @@ export class BattleScene extends Phaser.Scene {
       this.clearGesture();
       this.trackPointer(p.x, p.y, e.pointerType !== 'mouse');
       const r = canvas.getBoundingClientRect();
-      const distance = Math.hypot((p.x - g.x) * r.width / VW, (p.y - g.y) * r.height / VH);
-      if (g.dragging || distance >= 7 || p.x < 0 || p.y < 0 || p.x >= VW || p.y >= VH) return;
+      const distance = Math.hypot((p.x - g.x) * r.width / this.viewW, (p.y - g.y) * r.height / this.viewH);
+      if (g.dragging || distance >= 7 || p.x < 0 || p.y < 0 || p.x >= this.viewW || p.y >= this.viewH) return;
       const world = this.cameras.main.getWorldPoint(p.x, p.y);
       this.hover(Math.floor(world.x / CELL), Math.floor(world.y / CELL));
       this.onCell(Math.floor(world.x / CELL), Math.floor(world.y / CELL));
@@ -164,6 +166,8 @@ export class BattleScene extends Phaser.Scene {
     const pointerLeave = () => { if (!this.gesture) { this.pointerOnCanvas = false; this.pointerTouch = false; } };
     canvas.addEventListener('pointerleave', pointerLeave);
     this.game.events.on(Phaser.Core.Events.BLUR, leave);
+    const resize = (size: Phaser.Structs.Size) => this.cameras.main.setSize(size.width, size.height);
+    this.scale.on(Phaser.Scale.Events.RESIZE, resize);
     this.events.once('shutdown', () => {
       canvas.removeEventListener('pointerdown', down);
       canvas.removeEventListener('pointermove', move);
@@ -172,6 +176,7 @@ export class BattleScene extends Phaser.Scene {
       canvas.removeEventListener('lostpointercapture', leave);
       canvas.removeEventListener('pointerleave', pointerLeave);
       this.game.events.off(Phaser.Core.Events.BLUR, leave);
+      this.scale.off(Phaser.Scale.Events.RESIZE, resize);
     });
     this.events.emit('ready');
   }
@@ -186,17 +191,17 @@ export class BattleScene extends Phaser.Scene {
       if (this.keys.down.isDown) cam.scrollY += step;
     }
     const edge = 28;
-    const atEdge = this.pointerX < edge || this.pointerX > VW - edge || this.pointerY < edge || this.pointerY > VH - edge;
+    const atEdge = this.pointerX < edge || this.pointerX > this.viewW - edge || this.pointerY < edge || this.pointerY > this.viewH - edge;
     if (this.pointerOnCanvas && !this.pointerTouch && !this.gesture && atEdge && !this.autoFollowing && this.canPan() && !this.overlayBlocksEdgeScroll()) {
       const speed = 5 * RES * delta / 16.67;
       if (this.pointerX < edge) cam.scrollX -= speed;
-      else if (this.pointerX > VIEW_W * RES - edge) cam.scrollX += speed;
+      else if (this.pointerX > this.viewW - edge) cam.scrollX += speed;
       if (this.pointerY < edge) cam.scrollY -= speed;
-      else if (this.pointerY > VIEW_H * RES - edge) cam.scrollY += speed;
+      else if (this.pointerY > this.viewH - edge) cam.scrollY += speed;
     }
     // 镜头卷动时鼠标即使停着也要更新世界格，普通帧由同格缓存直接返回。
     if (this.b) {
-      cam.setScroll(Phaser.Math.Clamp(cam.scrollX, 0, Math.max(0, this.b.w * CELL - VW)), Phaser.Math.Clamp(cam.scrollY, 0, Math.max(0, this.b.h * CELL - VH)));
+      cam.setScroll(Phaser.Math.Clamp(cam.scrollX, 0, Math.max(0, this.b.w * CELL - this.viewW)), Phaser.Math.Clamp(cam.scrollY, 0, Math.max(0, this.b.h * CELL - this.viewH)));
       const position = `${cam.scrollX},${cam.scrollY}`;
       if (position !== this.cameraPosition) { this.cameraPosition = position; this.onCameraChange(); }
     }
@@ -210,8 +215,8 @@ export class BattleScene extends Phaser.Scene {
     this.pointerY = y;
     this.pointerTouch = touch;
     const r = this.game.canvas.getBoundingClientRect();
-    this.pointerClientX = r.left + x * r.width / VW;
-    this.pointerClientY = r.top + y * r.height / VH;
+    this.pointerClientX = r.left + x * r.width / this.viewW;
+    this.pointerClientY = r.top + y * r.height / this.viewH;
     this.edgeCheckAt = -Infinity;
   }
 
@@ -223,7 +228,7 @@ export class BattleScene extends Phaser.Scene {
   /** 手动定位一律夹在地图内；小地图强制居中，不受 focus 的可见性提前返回影响。 */
   panTo(x: number, y: number) {
     if (!this.b || !this.canPan()) return;
-    this.cameras.main.setScroll(Phaser.Math.Clamp(x, 0, Math.max(0, this.b.w * CELL - VW)), Phaser.Math.Clamp(y, 0, Math.max(0, this.b.h * CELL - VH)));
+    this.cameras.main.setScroll(Phaser.Math.Clamp(x, 0, Math.max(0, this.b.w * CELL - this.viewW)), Phaser.Math.Clamp(y, 0, Math.max(0, this.b.h * CELL - this.viewH)));
     this.onCameraChange();
   }
 
@@ -364,7 +369,7 @@ export class BattleScene extends Phaser.Scene {
     }
     const cam = this.cameras.main;
     const [x, y] = [cam.scrollX / CELL * 4, cam.scrollY / CELL * 4];
-    const [vw, vh] = [Math.min(VW / CELL * 4, canvas.width), Math.min(VH / CELL * 4, canvas.height)];
+    const [vw, vh] = [Math.min(this.viewW / CELL * 4, canvas.width), Math.min(this.viewH / CELL * 4, canvas.height)];
     g.strokeStyle = '#000000';
     g.lineWidth = 3;
     g.strokeRect(x + 1.5, y + 1.5, vw - 3, vh - 3);
@@ -436,13 +441,13 @@ export class BattleScene extends Phaser.Scene {
 
   /** 战斗特写：横幅盖在战场上，左攻右守。攻方播 attack，到命中帧时回调并让守方播 hurt，然后各自回到 idle。 */
   private async cutin(a: Unit, d: Unit, defenderHp: number, onImpact?: () => void) {
-    const h = 160 * RES, top = (VH - h) / 2;
+    const h = 160 * RES, top = (this.viewH - h) / 2;
     const box = this.add.container(0, top + 14 * RES).setDepth(20).setAlpha(0);
-    box.add(this.textures.exists('cutin:bg') ? this.add.image(0, 0, 'cutin:bg').setOrigin(0).setDisplaySize(VW, h) : this.add.rectangle(0, 0, VW, h, 0x10141c, 0.94).setOrigin(0));
+    box.add(this.textures.exists('cutin:bg') ? this.add.image(0, 0, 'cutin:bg').setOrigin(0).setDisplaySize(this.viewW, h) : this.add.rectangle(0, 0, this.viewW, h, 0x10141c, 0.94).setOrigin(0));
     const actor = (u: Unit, left: boolean, hp: number) => {
       const ac = this.actorOf(u)!;
       const key = this.ready.get(ac)!;
-      const home = VW * (left ? 0.28 : 0.72);
+      const home = this.viewW * (left ? 0.28 : 0.72);
       const s = this.add.container(home + (left ? -1 : 1) * 42 * RES, h - 4 * RES);
       // 繁体 DOS MAIN.EXE 0x31f34..0x31f50：交手前兵力每600多一人，最多5人，本次演出中不减员。
       const count = Math.min(5, Math.floor(hp / 600) + 1);
@@ -577,9 +582,9 @@ export class BattleScene extends Phaser.Scene {
   focus(x: number, y: number, instant = false, target?: Unit): Promise<void> {
     const cam = this.cameras.main;
     const [x2, y2] = [target?.x ?? x, target?.y ?? y];
-    const tx = Phaser.Math.Clamp(mid((x + x2) / 2) - VW / 2, 0, Math.max(0, this.b.w * CELL - VW));
-    const ty = Phaser.Math.Clamp(mid((y + y2) / 2) - VH / 2, 0, Math.max(0, this.b.h * CELL - VH));
-    const visible = Math.min(x, x2) * CELL >= cam.scrollX + CELL && Math.max(x, x2) * CELL <= cam.scrollX + VW - 2 * CELL && Math.min(y, y2) * CELL >= cam.scrollY + CELL && Math.max(y, y2) * CELL <= cam.scrollY + VH - 2 * CELL;
+    const tx = Phaser.Math.Clamp(mid((x + x2) / 2) - this.viewW / 2, 0, Math.max(0, this.b.w * CELL - this.viewW));
+    const ty = Phaser.Math.Clamp(mid((y + y2) / 2) - this.viewH / 2, 0, Math.max(0, this.b.h * CELL - this.viewH));
+    const visible = Math.min(x, x2) * CELL >= cam.scrollX + CELL && Math.max(x, x2) * CELL <= cam.scrollX + this.viewW - 2 * CELL && Math.min(y, y2) * CELL >= cam.scrollY + CELL && Math.max(y, y2) * CELL <= cam.scrollY + this.viewH - 2 * CELL;
     if (visible) return Promise.resolve();
     if (instant || !this.speed) return cam.setScroll(tx, ty), Promise.resolve();
     return this.tween({ targets: cam, scrollX: tx, scrollY: ty, duration: 300, ease: 'Sine.easeInOut' });

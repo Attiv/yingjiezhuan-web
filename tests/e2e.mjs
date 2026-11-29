@@ -7,6 +7,7 @@ import { open } from '../tools/browser.mjs';
 import { verifyCamera } from './camera.mjs';
 import { verifyCombatAnimation } from './combat-animation.mjs';
 import { verifyTrainerRecruit } from './trainer-recruit.mjs';
+import { verifySupport } from './support.mjs';
 import { verifyBeihaiRoom, verifyRooms, verifyXuzhouRooms, verifyXuzhouSecondScene, verifyXuzhouReturnRooms, verifyXiaopeiReturnRooms, verifyBranchStageSave, verifyImportedStories, verifyLubuEnvoyRooms, verifyXuchangRoom, verifyGenericGroupRoom, verifyDepartureRoom, verifyChoiceRoom, verifyXuShuRooms, verifyActionRoomPause, verifyMergedTailRoom, verifyLongChoiceRoom, verifyBranchOptionRooms } from './story-rooms.mjs';
 
 const BASE = process.env.BASE ?? 'http://127.0.0.1:5273';
@@ -89,7 +90,7 @@ async function cellPoint(x, y) {
     scene.focus(cx, cy, true);
     const cam = scene.cameras.main;
     const r = document.querySelector('#map canvas').getBoundingClientRect();
-    const cell = cam.width / 13; // 视野宽 13 格
+    const cell = 96; // 世界坐标一格 32×RES，手机视野不固定为13格。
     const s = r.width / cam.width;
     return { x: r.left + ((cx + 0.5) * cell - cam.scrollX) * s, y: r.top + ((cy + 0.5) * cell - cam.scrollY) * s };
   }, [x, y]);
@@ -221,6 +222,10 @@ await step('标题画面：原版标题图、繁体菜单，没存档时「讀�
   await page.waitForFunction(() => !!window.__yjz, null, { timeout: 30000 });
   assert.equal(await page.evaluate(() => window.__yjz.bgm), 'title', '标题应播原版标题曲');
   await shot('01-title');
+});
+
+await step('支持作者：收款码配置、关闭与焦点恢复', async () => {
+  await verifySupport(page);
 });
 
 await step('開新遊戲：原版行军图 + 章节横幅 → 原版插画与对白 → 汜水關出兵準備', async () => {
@@ -615,6 +620,8 @@ await step('手机触屏：横屏布局、单指拖镜头、小地图定位、�
   }));
   assert.ok(layout.stage.left >= 0 && layout.stage.right <= 844 && layout.stage.bottom <= 334.1, '横屏战场留出触控条空间');
   assert.ok(layout.controls.every((r) => r.width >= 44 && r.height >= 44 && r.bottom <= 390), '触屏操作键至少44px');
+  const cellSize = () => page.evaluate(() => 96 * document.querySelector('#map canvas').getBoundingClientRect().width / window.__yjz.scene.game.canvas.width);
+  assert.ok(Math.abs(await cellSize() - 48) < 0.1, '横屏人物保持48px一格，不随舞台缩小');
   const touch = async (type, x, y) => session.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' || type === 'touchCancel' ? [] : [{ x, y }] });
   const canvas = await page.$eval('#map canvas', (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
   await page.evaluate(() => window.__yjz.scene.panTo(350, 100));
@@ -664,9 +671,19 @@ await step('手机触屏：横屏布局、单指拖镜头、小地图定位、�
   });
   assert.ok(portrait.rect.left >= 0 && portrait.rect.top >= 0 && portrait.rect.right <= portrait.viewport[0] + 0.1 && portrait.rect.bottom <= portrait.viewport[1] + 0.1,
     `竖屏画面需完整留在可视视口中：${JSON.stringify(portrait)}`);
-  assert.ok(portrait.rect.width >= 389 && Math.abs(portrait.rect.width / portrait.rect.height - 4 / 3) < 0.01, '竖屏完整显示4:3舞台并利用屏幕宽度');
+  assert.ok(portrait.rect.width >= 389 && portrait.rect.height > portrait.rect.width, '竖屏铺满可用区域，部队情报放在地图下方');
+  assert.ok(Math.abs(await cellSize() - 48) < 0.1, '竖屏人物与横屏同大，通过减少可见格数适配');
   assert.ok(portrait.controls.every((r) => r.width >= 44 && r.height >= 44 && r.bottom <= 844), '竖屏操作键至少44px且不溢出');
   await mobileShot('33-mobile-portrait', 390, 844);
+  for (const [width, height] of [[320, 568], [568, 320], [1024, 768]]) {
+    await page.setViewportSize({ width, height });
+    await session.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true });
+    await page.evaluate(() => dispatchEvent(new Event('resize')));
+    await page.waitForFunction(([w, h]) => Math.abs(visualViewport.width - w) < 1 && Math.abs(visualViewport.height - h) < 1, [width, height]);
+    assert.ok(Math.abs(await cellSize() - 48) < 0.1, `${width}×${height}的人物大小保持一致`);
+    const bounds = await page.$eval('#map canvas', (el) => el.getBoundingClientRect().toJSON());
+    assert.ok(bounds.left >= -0.1 && bounds.right <= width + 0.5 && bounds.bottom <= height - 55.5, '窄屏和触屏平板的地图不溢出');
+  }
   await session.send('Emulation.setTouchEmulationEnabled', { enabled: false, maxTouchPoints: 1 });
   await page.setViewportSize({ width: desktop.width, height: desktop.height });
   await session.send('Emulation.setDeviceMetricsOverride', { width: desktop.width, height: desktop.height, deviceScaleFactor: desktop.dpr, mobile: false });

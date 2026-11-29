@@ -467,7 +467,9 @@ function settle(b: Battle, evs: Ev[]): void {
   if (wins.some((v) => v.kind === 'commander')) {
     const cmdr = b.units.filter((u) => u.commander && u.slot >= 15);
     const left = cmdr.length ? cmdr : b.units.filter((u) => u.slot === 15);
-    if (left.every((u) => !u.on)) return finish(b, true, `击破${left[0]?.name ?? '敌军主将'}`, evs);
+    if (left.every((u) => !u.on && (!u.group || b.vars[`__spawned_${u.group}`]))) {
+      return finish(b, true, `击破${left[0]?.name ?? '敌军主将'}`, evs);
+    }
   }
   if (wins.some((v) => v.kind === 'unit')) {
     for (const v of wins) {

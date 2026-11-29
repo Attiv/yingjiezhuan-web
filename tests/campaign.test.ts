@@ -522,6 +522,16 @@ describe('整部剧本的数据', () => {
 });
 
 describe('战场事件', () => {
+  it('未登场的增援主将不算已被击败', () => {
+    for (const id of ['c1_s4_b15', 'c3_s0_b2']) {
+      const { b, evs } = newBattle(level(id)!, 1, {}, {
+        deploy: defaultDeploy(id, ['liu_bei', 'guan_yu', 'zhang_fei']),
+      });
+      expect(b.stage, id).toBe('player');
+      expect(evs.some((e) => e.t === 'end' && e.won), id).toBe(false);
+    }
+  });
+
   it('相邻事件：关羽站到华雄旁边待命，演单挑、升一级、华雄撤退、直接胜利', () => {
     const lv = level('c0_s0_b5')!;
     const { b } = newBattle(lv, 3, {}, { deploy: ['guan_yu', 'zhang_fei'] });

@@ -18,7 +18,7 @@
       <div id="map" aria-label="战场"></div>
       <aside id="side">
         <div id="turn"></div>
-        <section id="unit" aria-live="polite"></section>
+        <section id="unit" tabindex="0" aria-label="部队情报，可滚动查看" aria-live="polite"></section>
         <div id="tile"></div>
         <nav id="sys" aria-label="系统指令"></nav>
       </aside>
@@ -46,6 +46,18 @@
     </nav>
     <div id="rotate-hint" role="status">横屏游玩更清楚 · 单指拖动战场移动镜头</div>
     <div id="safe-area" aria-hidden="true"></div>
+    <dialog id="support" class="card support-card" aria-labelledby="support-title" aria-describedby="support-intro">
+      <form method="dialog" class="support-head">
+        <h2 id="support-title">支持作者</h2>
+        <button class="btn" aria-label="关闭打赏窗口">关闭</button>
+      </form>
+      <p id="support-intro">如果玩得开心，欢迎随意打赏。感谢你的支持。</p>
+      <div id="support-methods" role="group" aria-label="选择收款方式"></div>
+      <div id="support-image"></div>
+      <p id="support-status" role="status" aria-live="polite"></p>
+      <a id="support-save" class="btn" hidden download>保存收款码</a>
+      <p id="support-help" hidden>用对应的支付应用扫码；手机上可保存图片后，从相册识别。</p>
+    </dialog>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
