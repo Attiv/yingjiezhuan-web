@@ -4,7 +4,7 @@ import raw from './strategies.json';
  * 原版策略表（strategies.json 由 tools/build_campaign.py 从 strategies.toml 转出）。
  *
  * 编号就是 DOS 的策略编号：0–35 是各兵种按等级学会的 36 条策略，36 是爆彈专用的「爆發」。
- * 威力、士气增减、混乱效果照抄原版；射程码来自原版程序的 strategyCategory。
+ * 射程与效果以 DOS 程序为准；群体指令的分类码 3 不代表射程。
  * 兵种几级学会哪条策略仍在 tables.json 的 strategyLevel 里（规则层 knownStrategies 用）。
  */
 export type StrategyKind = 'attack' | 'heal' | 'support';
@@ -15,7 +15,6 @@ export interface StrategyEffect {
   power?: number;
   amount?: number;
   status?: string;
-  turns?: number;
 }
 
 export interface StrategySpec {
@@ -23,7 +22,7 @@ export interface StrategySpec {
   name: string;
   kind: StrategyKind;
   mp: number;
-  /** 原版范围码：0 周围一圈、1/2 更远、3 群体策略 */
+  /** 实际射程码：0 周围一圈，1/2 更远；群体范围由 area 区分。 */
   range: number;
   area: StrategyArea;
   target: 'ally' | 'enemy';

@@ -535,8 +535,8 @@ BLAST_ID = 36  # 爆彈專用策略：不在学习表里，只有道具能用
 def strategy_specs() -> dict:
     """策略表：把 pack 的 strategies.toml 转成 DOS 编号下的规格。
 
-    威力 / 士气 / 混乱效果照抄原版；射程用 tables.json 的 strategyCategory
-    （原版程序里的范围码，群体策略是 3，比单体最远的 2 还大一圈）。
+    strategyCategory 的 3 表示群体指令；实际射程由 (id - 30) % 3 决定。
+    pack 的混乱时限不是 DOS 规则，不导入。
     """
     src = tomllib.loads((PACK / "rules" / "strategies.toml").read_text(encoding="utf-8"))["strategy"]
     by_key = {s["id"]: s for s in src}
@@ -546,7 +546,7 @@ def strategy_specs() -> dict:
         effects = []
         for e in s.get("effects") or []:
             eff = {"type": e["type"]}
-            for k in ("power", "amount", "status", "turns"):
+            for k in ("power", "amount", "status"):
                 if k in e:
                     eff[k] = e[k]
             effects.append(eff)
@@ -563,8 +563,10 @@ def strategy_specs() -> dict:
 
     out: dict[str, dict] = {}
     for i, key in enumerate(STRATEGY_KEYS):
-        out[str(i)] = convert(by_key[key], cats[i])
+        out[str(i)] = convert(by_key[key], (i - 30) % 3 if i >= 30 else cats[i])
         out[str(i)]["name"] = STRATEGY_NAMES[i]
+        if 18 <= i <= 20:
+            out[str(i)]["effects"][0]["amount"] = -(cats[i] + 2) * 10
     out[str(BLAST_ID)] = convert(by_key["blast"], 1)
     out[str(BLAST_ID)]["name"] = "爆發"
     return {"strategies": out, "byKey": {k: i for i, k in enumerate(STRATEGY_KEYS)} | {"blast": BLAST_ID}}

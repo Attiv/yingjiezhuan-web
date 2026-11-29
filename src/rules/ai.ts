@@ -1,5 +1,7 @@
 import { TB, atk, attackTargets, bySlot, def, foes, idiv, inside, isRain, knownStrategies, maxHp, moveBudget, rand, rangeCells, terrainDef, unitAt } from './core';
 import { field, trace, type Field } from './move';
+import { strategySpec, type StrategySpec } from '../data/strategies';
+import { strategyHit } from './combat';
 import type { Battle, Unit } from './types';
 
 export interface Decision {
@@ -7,7 +9,7 @@ export interface Decision {
   preferred: number | null;
   dest: number; // 目的格下标
   attack: number | null; // 物理攻击目标槽位
-  strategy: number | null; // 改用策略时的策略 ID（目标仍是 attack）
+  strategy: number | null; // 策略目标仍是 attack；群体策略的目标为 null
   field: Field;
 }
 
@@ -35,28 +37,74 @@ function physicalChoice(b: Battle, u: Unit, x: number, y: number, preferred: num
   return { target, weight };
 }
 
-/** 站在 (x,y) 时最值得用的攻击系单体策略。每个候选都会消耗一次随机数，照原版保留。 */
+/** MAIN.EXE 0x3003e：实际可回复量、小回复过滤、低阶加分及低士气的 20 倍权重。 */
+function recoveryScore(b: Battle, u: Unit, d: Unit, spec: StrategySpec, rank: number): number {
+  let score = 0;
+  for (const effect of spec.effects) {
+    if (effect.type === 'heal') {
+      const power = (effect.power ?? 0) + idiv(u.int * u.level, 20);
+      const gain = Math.min(maxHp(d.cls, d.level) - d.hp, power + rand(b, idiv(power, 10)));
+      if (gain > 0 && gain >= idiv(maxHp(d.cls, d.level), 10)) score += gain + (2 - rank) * 50;
+    } else if (effect.type === 'morale') {
+      const power = (effect.amount ?? 0) + idiv(u.level, 10);
+      const gain = Math.min(100 - d.morale, power + rand(b, idiv(power, 10)));
+      if (gain >= 10) score += (gain + (2 - rank) * 5) * (d.morale < 40 ? 20 : 1);
+    }
+  }
+  return score & 0xffff;
+}
+
+/** MAIN.EXE 0x2fdda：各类策略各自评分，预估时的随机数也推进同一状态。 */
+function strategyScore(b: Battle, u: Unit, d: Unit, id: number, spec: StrategySpec): number {
+  const rank = TB.strategyCategory[id];
+  if (id <= 14) {
+    const family = idiv(id, 5);
+    const terrain = b.terrain[d.y * b.w + d.x];
+    if ((family === 0 && isRain(b.weather)) || !TB.strategyTerrain[family].includes(terrain)) return 0;
+    const offense = u.int + idiv(u.level * u.int, 50);
+    let score = (2 * ((((rank + 1) * 4 + family) * 50 + offense) & 0xffff) - idiv(d.level * d.int, 50) - d.int) & 0xffff;
+    if ((family === 0 && terrain === 1) || (family === 1 && isRain(b.weather))) score = (score + idiv(score, 4)) & 0xffff;
+    return (score + rand(b, idiv(score, 50))) & 0xffff;
+  }
+  if (id <= 17) {
+    if (d.confused) return 0;
+    const score = strategyHit(b, u, d, 0x82) ? 300 : 0;
+    return score + rand(b, idiv(score, 50));
+  }
+  if (id <= 20) {
+    const drop = Math.min(d.morale, ((rank + 2) * 10 + idiv(u.level, 10) - idiv(d.level, 10)) & 0xffff);
+    return drop * (rand(b, 10) + 1);
+  }
+  const heal = spec.effects.some((e) => e.type === 'heal');
+  const morale = spec.effects.some((e) => e.type === 'morale');
+  if ((!heal || d.hp === maxHp(d.cls, d.level)) && (!morale || d.morale === 100)) return 0;
+  return recoveryScore(b, u, d, spec, rank);
+}
+
+/** MAIN.EXE 0x2fc10：攻击、干扰、单体与群体回复一起比较，严格较高才替换。 */
 function strategyChoice(b: Battle, u: Unit, x: number, y: number, ids: number[], preferred: number | null) {
   let id: number | null = null;
   let target: number | null = null;
   let weight = 0;
   for (const s of ids) {
-    const family = idiv(s, 5);
-    const cat = TB.strategyCategory[s];
-    for (const [cx, cy] of rangeCells(b, x, y, cat | 0x80)) {
+    const spec = strategySpec(s)!;
+    const cells: [number, number][] = spec.target === 'ally' ? [[x, y], ...rangeCells(b, x, y, spec.range | 0x80)] : rangeCells(b, x, y, spec.range | 0x80);
+    let total = 0;
+    for (const [cx, cy] of cells) {
       const d = unitAt(b, cx, cy);
-      if (!d || !foes(u, d)) continue;
-      const terrain = b.terrain[cy * b.w + cx];
-      let score = 0;
-      if (!(family === 0 && isRain(b.weather)) && TB.strategyTerrain[family].includes(terrain)) {
-        const offense = u.int + idiv(u.level * u.int, 50);
-        score = ((((((cat + 1) * 4 + family) * 50 + offense) & 0xffff) * 2 - idiv(d.level * d.int, 50) - d.int) & 0xffff);
-        if ((family === 0 && terrain === 1) || (family === 1 && isRain(b.weather))) score = (score + idiv(score, 4)) & 0xffff;
-        score = (score + rand(b, idiv(score, 50))) & 0xffff;
+      if (!d || (spec.target === 'enemy') !== foes(u, d)) continue;
+      if (spec.area === 'all_in_range') {
+        total = (total + recoveryScore(b, u, d, spec, (s - 30) % 3)) & 0xffff;
+        continue;
       }
+      const score = strategyScore(b, u, d, s, spec);
       let w = Math.min(255, score >> 4);
       if (w !== 0 && d.slot === preferred) w += 30;
       if (w > weight) (id = s), (target = d.slot), (weight = w & 0xff);
+    }
+    if (spec.area === 'all_in_range') {
+      const w = Math.min(255, Math.max(0, total - 100) >> 4);
+      if (w > weight) (id = s), (target = null), (weight = w);
     }
   }
   return { id, target, weight };
@@ -84,9 +132,9 @@ export function decide(b: Battle, u: Unit): Decision {
   }
   const firstInfluence = (f: Field) => f.order.slice(1).map((i) => influence[i]).find((s) => s !== null) ?? null;
 
-  const f = field(b, u, u.x, u.y, mode === 2 ? 0 : budget);
-  const trigger = firstInfluence(f);
   const needsRecovery = u.hp <= idiv(maxHp(u.cls, u.level), 5) * 2 || u.morale < 40;
+  const f = field(b, u, u.x, u.y, mode === 2 && !needsRecovery ? 0 : budget);
+  const trigger = firstInfluence(f);
   const base = new Uint8Array(b.w * b.h);
   if (needsRecovery) b.terrain.forEach((t, i) => ([8, 13, 14].includes(t) ? (base[i] = 50) : 0));
 
@@ -120,7 +168,13 @@ export function decide(b: Battle, u: Unit): Decision {
   };
 
   let evaluate = true;
-  if (mode === 0 || mode === 4) {
+  if (needsRecovery) {
+    const t = bySlot(b, u.slot < 15 ? 15 : 0);
+    if (t?.on) {
+      addGoalBonus(t.x, t.y, 30);
+      if (!approach(t.x, t.y)) aggressive();
+    }
+  } else if (mode === 0 || mode === 4) {
     const t = preferred !== null ? bySlot(b, preferred)! : null;
     const [gx, gy] = t ? [t.x, t.y] : (u.goal ?? [0, 0]);
     if (preferred !== null && trigger === preferred) addGoalBonus(gx, gy, 50);
@@ -136,7 +190,7 @@ export function decide(b: Battle, u: Unit): Decision {
   let attack: number | null = null;
   let strategy: number | null = null;
   if (evaluate) {
-    const ids = mode === 4 ? [] : knownStrategies(u).filter((id) => TB.strategyMp[id] <= u.mp && id <= 14 && id % 5 < 3);
+    const ids = mode === 4 ? [] : knownStrategies(u).filter((id) => TB.strategyMp[id] <= u.mp);
     for (const i of f.order) {
       const x = i % b.w;
       const y = Math.floor(i / b.w);

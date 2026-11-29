@@ -33,13 +33,11 @@ export function setMorale(b: Battle, u: Unit, requested: number, evs: Ev[]): voi
   u.morale = Math.max(0, Math.min(100, requested));
   if (old > requested && (requested & 0xffff) < 30 && rand(b, 5) < 3 && !u.confused) {
     u.confused = true;
-    u.confusedTurns = 0; // 士气跌落的混乱没有固定时限，只能靠每回合判定恢复
     evs.push({ t: 'confuse', slot: u.slot, on: true });
   }
   if (old <= requested && (old < requested || requested === 100) && u.confused && u.on) {
     if (rand(b, 100) < idiv(u.lead + u.morale, 3)) {
       u.confused = false;
-      u.confusedTurns = 0;
       evs.push({ t: 'confuse', slot: u.slot, on: false });
     }
   }
@@ -133,27 +131,27 @@ export function strategyArea(b: Battle, a: Unit, id: number, center?: Unit): Uni
   return out;
 }
 
-/** 计谋的成功判定：rand((攻方智力修正−1)×2) ≥ 守方智力修正，失败率约为守方÷(攻方×2)。 */
-function resist(b: Battle, a: Unit, d: Unit): boolean {
+/** MAIN.EXE 0x2cdbc：混乱除以 2，降士气除以 4；AI 的混乱预估用 0x82。 */
+export function strategyHit(b: Battle, a: Unit, d: Unit, divisor: number): boolean {
   const v1 = a.int + idiv(a.level * a.int, 100);
-  const v2 = d.int + idiv(d.level * d.int, 100);
-  return rand(b, Math.max(1, (v1 - 1) * 2)) >= v2;
+  let threshold = idiv(d.int + idiv(d.level * d.int, 100), divisor);
+  if ([12, 15, 18].includes(d.cls)) threshold *= 2;
+  return rand(b, v1) > threshold;
 }
 
 /**
  * 攻击系策略的单次结算：成功判定 rand(施计方策略力) > 受计方策略力÷4（军乐队、妖术师、运输队加倍并伤害减半），
  * 伤害 = 基础威力 + 2×(智 + 等级×智÷50) − (对方智 + 对方等级×对方智÷50)，树林里的火计、雨天的水计 +25%，再加 0..伤害÷50 的随机值。
  */
-function attackOne(b: Battle, a: Unit, d: Unit, id: number, evs: Ev[]): void {
+function attackOne(b: Battle, a: Unit, d: Unit, id: number, evs: Ev[], fromItem: boolean): void {
   if (id === BLAST) {
     // 火药：不看智力、地形、天气，固定威力，必定命中
-    const amount = Math.min(d.hp, 1500 + rand(b, 30));
+    const amount = Math.min(d.hp, (90 + rand(b, 21)) * 15);
     const lethal = amount === d.hp;
-    const morale = lethal ? 0 : Math.min(d.morale, 30);
+    const morale = lethal ? 0 : Math.min(d.morale, 30 + rand(b, 10));
     d.hp -= amount;
     evs.push({ t: 'cast', a: a.slot, d: d.slot, id, ok: true, dmg: amount, morale });
     if (!lethal) setMorale(b, d, d.morale - morale, evs);
-    addExp(a, expGain(a, d, amount), evs);
     retire(b, d, evs);
     return;
   }
@@ -161,10 +159,11 @@ function attackOne(b: Battle, a: Unit, d: Unit, id: number, evs: Ev[]): void {
   const tier = TB.strategyCategory[id];
   const bound = a.int + idiv(a.level * a.int, 100);
   let threshold = idiv(d.int + idiv(d.level * d.int, 100), 4);
-  let dmg = (2 * (a.int + idiv(a.level * a.int, 50)) - (d.int + idiv(d.level * d.int, 50)) + (4 * tier + family + 2) * 100) & 0xffff;
+  let dmg = ((fromItem ? 0 : 2 * (a.int + idiv(a.level * a.int, 50))) - (d.int + idiv(d.level * d.int, 50)) + (4 * tier + family + 2) * 100) & 0xffff;
   if ([12, 15, 18].includes(d.cls)) (threshold = (threshold * 2) & 0xffff), (dmg = idiv(dmg, 2));
   if ((family === 0 && terrainAt(b, d.x, d.y) === 1) || (family === 1 && isRain(b.weather))) dmg += idiv(dmg, 4);
-  const ok = (rand(b, bound) & 0xff) > threshold;
+  const roll = rand(b, bound) & 0xff;
+  const ok = fromItem || roll > threshold;
   const jitter = rand(b, idiv(dmg & 0xffff, 50)); // 失败也照样消耗这次随机数
   const amount = ok ? Math.min(d.hp, dmg + jitter) : 0;
   const lethal = amount === d.hp;
@@ -178,37 +177,37 @@ function attackOne(b: Battle, a: Unit, d: Unit, id: number, evs: Ev[]): void {
 }
 
 /** 攻击系策略：按范围（单体 / 十字）依次结算。策略值由调用方扣，道具施放不扣。 */
-export function castAttack(b: Battle, a: Unit, d: Unit, id: number): Ev[] {
+export function castAttack(b: Battle, a: Unit, d: Unit, id: number, fromItem = false): Ev[] {
   const evs: Ev[] = [];
   const targets = strategyArea(b, a, id, d);
   if (targets.length) {
     a.facingLeft = facesLeft(b, a, d);
     evs.push({ t: 'castbegin', slot: a.slot, id });
   }
-  for (const t of targets) attackOne(b, a, t, id, evs);
+  for (const t of targets) if (strategyUsable(b, id, t)) attackOne(b, a, t, id, evs, fromItem);
   return evs;
 }
 
-/** 回复量：基本威力 + 智力×等级÷20，再加 0–10% 的随机值（原版攻略实测公式）。 */
-const healPower = (b: Battle, a: Unit, base: number) => {
-  const v = base + idiv(a.int * a.level, 20);
+/** MAIN.EXE 0x2e3d6：道具不带施计者加成；满兵时仍消耗回复骰。 */
+const healPower = (b: Battle, a: Unit | undefined, base: number) => {
+  const v = base + (a ? idiv(a.int * a.level, 20) : 0);
   return v + rand(b, Math.max(1, idiv(v, 10)));
 };
 
-/** 士气回复量：基本威力 + 等级÷10，再加 0–10% 的随机值；下降时同样按这个量算。 */
-const moralePower = (b: Battle, a: Unit, base: number) => {
-  const v = base + idiv(a.level, 10);
+/** 士气回复量：基本威力 + 等级÷10，再加 0–10% 的随机值。 */
+const moralePower = (b: Battle, a: Unit | undefined, base: number) => {
+  const v = base + (a ? idiv(a.level, 10) : 0);
   return v + rand(b, Math.max(1, idiv(v, 10)));
 };
 
 /**
  * 回复 / 混乱 / 士气系的结算。
  * - 我方：回复兵力、士气（士气上升可能解除混乱），不需要判定；
- * - 敌方：先按混乱类公式判定，失败则「识破」，士气与混乱都不生效；
+ * - 敌方：混乱 / 降士气分别判定，失败则「识破」；
  * - 十字与群体策略对范围内每个部队各判定一次。
  * 单体回复系在没有东西可回复时不能选它（由 castTargets 过滤），群体策略则随时可放。
  */
-export function castSupport(b: Battle, a: Unit, d: Unit | undefined, id: number): Ev[] {
+export function castSupport(b: Battle, a: Unit, d: Unit | undefined, id: number, fromItem = false): Ev[] {
   const spec = strategySpec(id);
   const evs: Ev[] = [];
   if (!spec) return evs;
@@ -220,29 +219,30 @@ export function castSupport(b: Battle, a: Unit, d: Unit | undefined, id: number)
   for (const t of targets) {
     const enemy = foes(a, t);
     const needsRoll = enemy && spec.effects.some((e) => e.type === 'status' || (e.type === 'morale' && (e.amount ?? 0) < 0));
-    const ok = !needsRoll || resist(b, a, t);
+    const ok = fromItem || !needsRoll || strategyHit(b, a, t, id <= 17 ? 2 : 4);
     const hp0 = t.hp;
     const m0 = t.morale;
     if (ok) {
       for (const e of spec.effects) {
         if (e.type === 'heal') {
-          if (t.hp < maxHp(t.cls, t.level)) t.hp = Math.min(maxHp(t.cls, t.level), t.hp + healPower(b, a, e.power ?? 0));
+          t.hp = Math.min(maxHp(t.cls, t.level), t.hp + healPower(b, fromItem ? undefined : a, e.power ?? 0));
         } else if (e.type === 'morale') {
           const amount = e.amount ?? 0;
-          const delta = moralePower(b, a, Math.abs(amount));
+          const delta = amount < 0
+            ? Math.min(t.morale, Math.abs(amount) + idiv(a.level, 10) - idiv(t.level, 10))
+            : Math.min(100 - t.morale, moralePower(b, fromItem ? undefined : a, amount));
           setMorale(b, t, t.morale + (amount < 0 ? -delta : delta), evs);
         } else if (e.type === 'status' && e.status === 'confused' && !t.confused) {
           t.confused = true;
-          t.confusedTurns = e.turns ?? 0; // 原版策略表里混乱 2 个阶段，到点必定恢复
           evs.push({ t: 'confuse', slot: t.slot, on: true });
         }
       }
     }
     evs.push({ t: 'aid', a: a.slot, d: t.slot, id, ok, hp: t.hp - hp0, morale: t.morale - m0 });
+    retire(b, t, evs);
   }
-  // 补给系经验：单体 8 点，军乐队 / 运输队 12 点；群体一律 8 点。对敌的混乱 / 士气系命中后也算 8 点。
-  const touched = targets.some((t) => !foes(a, t)) || evs.some((e) => e.t === 'aid' && e.ok);
-  if (touched && friendly(a.slot)) addExp(a, spec.area === 'single' && [12, 18].includes(a.cls) ? 12 : 8, evs);
+  // MAIN.EXE 0x2e370：被识破也得经验；回复道具没有这笔经验。
+  if (targets.length && !fromItem && friendly(a.slot)) addExp(a, spec.area === 'single' && id >= 21 && [12, 18].includes(a.cls) ? 12 : 8, evs);
   return evs;
 }
 
@@ -283,24 +283,12 @@ export function upkeep(b: Battle, slot: number, evs: Ev[]): void {
   if (u.hp !== hp0 || u.morale !== m0) evs.push({ t: 'recover', slot, hp: u.hp - hp0, morale: u.morale - m0 });
 }
 
-/** 阶段开始时的混乱恢复判定。
- * 策略造成的混乱带固定时限（原版策略表 turns = 2 个自己的阶段）：数到 0 的那一阶段必定恢复；
- * 到点之前仍按 (统御 + 士气)÷3 掷骰提前挣脱。士气跌落的混乱没有时限，只看掷骰。 */
+/** MAIN.EXE 0x2ac38：两种来源的混乱都只按 (统御 + 士气)÷3 掷骰，没有必定恢复的时限。 */
 export function conditionRecovery(b: Battle, slot: number, evs: Ev[]): void {
   const u = bySlot(b, slot);
   if (!u || !u.on || !u.confused) return;
-  const left = u.confusedTurns ?? 0;
-  if (left > 0) {
-    u.confusedTurns = left - 1;
-    if (left === 1) {
-      u.confused = false;
-      evs.push({ t: 'confuse', slot, on: false });
-      return;
-    }
-  }
   if (rand(b, 100) < idiv(u.lead + u.morale, 3)) {
     u.confused = false;
-    u.confusedTurns = 0;
     evs.push({ t: 'confuse', slot, on: false });
   }
 }

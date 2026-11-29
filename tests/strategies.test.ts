@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { STRATEGIES, strategyName, strategySpec } from '../src/data/strategies';
-import { knownStrategies, maxHp, maxMp } from '../src/rules/core';
+import { knownStrategies, maxHp, maxMp, rand } from '../src/rules/core';
 import { bySlot } from '../src/rules/core';
 import { conditionRecovery } from '../src/rules/combat';
 import { aiStep, castTargets, doCast, doCastAll, doItem, doItemAll, itemTargets, newBattle, type Level, type UnitInit } from '../src/rules/turn';
@@ -69,7 +69,7 @@ describe('策略表（对照原版 strategies.toml）', () => {
     const cure = strategySpec(28)!;
     expect(cure.effects.map((e) => [e.type, e.power ?? e.amount])).toEqual([['heal', 1200], ['morale', 40]]);
     const great = strategySpec(35)!;
-    expect([great.mp, great.area, great.range]).toEqual([40, 'all_in_range', 3]);
+    expect([great.mp, great.area, great.range]).toEqual([40, 'all_in_range', 2]);
     expect(strategySpec(17)!.area).toBe('cross'); // 偽裝：十字
     expect(strategySpec(36)!.effects[0].power).toBe(1500); // 爆彈
   });
@@ -126,6 +126,32 @@ describe('回复策略', () => {
     expect(castTargets(b, bySlot(b, 3)!, 21)).toEqual([]);
     bySlot(b, 2)!.confused = true;
     expect(castTargets(b, bySlot(b, 3)!, 21)).toContain(bySlot(b, 2));
+  });
+
+  it('单体援助可以选自己；六条群体策略的实际射程分别是 0/1/2', () => {
+    const b = start([
+      unit(0, 18, 99, 4, 4), unit(1, 6, 30, 5, 4), unit(2, 6, 30, 6, 4),
+      unit(3, 6, 30, 5, 6), unit(4, 6, 30, 6, 6), unit(5, 6, 30, 7, 4), unit(15, 0, 1, 0, 0),
+    ], 7, { w: 9, h: 9 });
+    hurt(b, 0, 100);
+    expect(castTargets(b, bySlot(b, 0)!, 24)).toContain(bySlot(b, 0));
+    for (let id = 30; id <= 35; id++) {
+      expect(castTargets(b, bySlot(b, 0)!, id, true).map((u) => u.slot).sort()).toEqual(
+        (id - 30) % 3 === 0 ? [0, 1] : (id - 30) % 3 === 1 ? [0, 1, 2] : [0, 1, 2, 3],
+      );
+    }
+  });
+
+  it('满兵部队接受群体回复仍掷骰，后续目标使用下一次随机数', () => {
+    const b = start([unit(0, 18, 30, 2, 2), unit(1, 6, 30, 3, 2), unit(15, 0, 1, 6, 5)]);
+    hurt(b, 1, 100);
+    b.rng = 7;
+    const expected = { rng: 7 };
+    const power = 600 + Math.trunc(50 * 30 / 20);
+    rand(expected, Math.trunc(power / 10));
+    const gain = power + rand(expected, Math.trunc(power / 10));
+    doCastAll(b, 0, 33);
+    expect([bySlot(b, 1)!.hp, b.rng]).toEqual([100 + gain, expected.rng]);
   });
 
   it('激励：基本 30 + 等级÷10，再加 10% 以内的随机值', () => {
@@ -198,6 +224,27 @@ describe('混乱与士气系策略', () => {
     expect(fail).toBeGreaterThan(15);
   });
 
+  it('被识破仍扣策略值并获 8 经验；不消耗伤害浮动骰', () => {
+    const b = start([unit(0, 15, 8, 2, 2, { int: 20 }), unit(15, 0, 99, 2, 3, { int: 100 })]);
+    b.rng = 7;
+    const expected = { rng: 7 };
+    rand(expected, 21);
+    const evs = doCast(b, 0, 15, 15);
+    expect(evs).toContainEqual({ t: 'aid', a: 0, d: 15, id: 15, ok: false, hp: 0, morale: 0 });
+    expect([bySlot(b, 0)!.exp, b.rng]).toEqual([8, expected.rng]);
+  });
+
+  it('降士气采用双方等级差，混乱部队士气归零即撤退并结算胜利', () => {
+    const b = start([unit(0, 15, 20, 2, 2, { int: 100 }), unit(15, 0, 1, 2, 3, { int: 10 })]);
+    bySlot(b, 15)!.morale = 5;
+    bySlot(b, 15)!.confused = true;
+    b.rng = 2;
+    const evs = doCast(b, 0, 19, 15);
+    expect(evs).toContainEqual({ t: 'retreat', slot: 15 });
+    expect(bySlot(b, 15)!.on).toBe(false);
+    expect(b.stage).toBe('won');
+  });
+
   it('伪装是十字范围：目标与上下左右的敌军各判定一次，斜角不受影响', () => {
     const b = start([
       unit(0, 15, 20, 2, 2, { int: 100 }),
@@ -217,14 +264,12 @@ describe('混乱与士气系策略', () => {
     const evs = doCast(b, 0, 19, 15);
     const aid = evs.find((e) => e.t === 'aid')!;
     if (aid.t === 'aid' && aid.ok) {
-      // 基本 30 + 20÷10 = 32，随机 0–3
-      expect(aid.morale).toBeLessThanOrEqual(-32);
-      expect(aid.morale).toBeGreaterThanOrEqual(-35);
+      expect(aid.morale).toBe(-32); // 30 + 20÷10 − 1÷10，不另掷浮动骰
       expect(bySlot(b, 15)!.morale).toBeLessThan(80);
     }
   });
 
-  it('混乱按策略表的 turns 计：假情报 2 个阶段后必定恢复', () => {
+  it('策略混乱没有固定时限，旧档的 turns 字段也不能强制解除', () => {
     let b: Battle | undefined;
     for (let seed = 1; seed <= 40 && !b; seed++) {
       const t = start([unit(0, 15, 20, 2, 2, { int: 100 }), unit(15, 0, 1, 2, 3, { int: 10 })], seed);
@@ -232,16 +277,15 @@ describe('混乱与士气系策略', () => {
       if (aid?.t === 'aid' && aid.ok) b = t;
     }
     const u = bySlot(b!, 15)!;
-    expect([u.confused, u.confusedTurns]).toEqual([true, 2]);
-    // 统御和士气都压到 0，恢复掷骰永远失败，只有时限到点才会解除
+    expect(u.confused).toBe(true);
+    u.confusedTurns = 2;
+    // 统御和士气为 0 时不能靠概率恢复，五个阶段后仍然混乱。
     u.lead = 0;
     u.morale = 0;
     const evs: Ev[] = [];
-    conditionRecovery(b!, 15, evs);
-    expect([u.confused, u.confusedTurns, evs.length]).toEqual([true, 1, 0]);
-    conditionRecovery(b!, 15, evs);
-    expect([u.confused, u.confusedTurns]).toEqual([false, 0]);
-    expect(evs).toContainEqual({ t: 'confuse', slot: 15, on: false });
+    for (let i = 0; i < 5; i++) conditionRecovery(b!, 15, evs);
+    expect(u.confused).toBe(true);
+    expect(evs).toHaveLength(0);
   });
 
   it('士气跌落的混乱没有时限，不会数到 0 就自己恢复', () => {
@@ -287,14 +331,14 @@ describe('敌军军师会补给', () => {
     expect(bySlot(b, 15)!.acted).toBe(true);
   });
 
-  it('敌军妖术师会远远地对低智部队放牵制 / 假情报', () => {
+  it('妖术师同时比较攻击与干扰策略，不因智力高就强制施放假情报', () => {
     const b = start([unit(0, 0, 10, 2, 2, { int: 30 }), unit(15, 15, 20, 3, 3, { int: 90 })]);
     const mp = bySlot(b, 15)!.mp;
     b.stage = 'enemy';
     b.queue = [15];
     const evs = aiStep(b);
-    const aid = evs.find((e) => e.t === 'aid');
-    expect(aid?.t === 'aid' ? aid.d : -1).toBe(0);
+    const cast = evs.find((e) => e.t === 'cast');
+    expect(cast?.t === 'cast' ? cast.d : -1).toBe(0);
     expect(bySlot(b, 15)!.mp).toBeLessThan(mp);
     expect(bySlot(b, 15)!.acted).toBe(true);
   });
@@ -313,6 +357,34 @@ describe('策略书与爆彈', () => {
     expect(caster.items).not.toContain(41);
   });
 
+  it('攻击策略书必定命中，不叠加施计者智力和等级', () => {
+    const b = start([unit(0, 0, 1, 2, 2, { int: 1, items: [41] }), unit(15, 0, 99, 2, 4, { int: 100 })]);
+    b.weather = 0;
+    const cast = doItem(b, 0, 41, 15).find((e) => e.t === 'cast');
+    expect(cast?.t === 'cast' && cast.ok).toBe(true);
+    expect(cast?.t === 'cast' && cast.dmg).toBeGreaterThanOrEqual(302);
+    expect(cast?.t === 'cast' && cast.dmg).toBeLessThanOrEqual(307);
+  });
+
+  it('混乱策略书直接生效，不掷命中骰、不获策略经验', () => {
+    const b = start([unit(0, 0, 1, 2, 2, { int: 1, items: [43] }), unit(15, 15, 99, 2, 3, { int: 100 })]);
+    b.rng = 7;
+    const evs = doItem(b, 0, 43, 15);
+    expect(bySlot(b, 15)!.confused).toBe(true);
+    expect(evs.some((e) => e.t === 'exp')).toBe(false);
+    expect(b.rng).toBe(7);
+  });
+
+  it('十字火计跳过不符合地形的邻军', () => {
+    const b = start([unit(0, 15, 50, 2, 2, { int: 100 }), unit(15, 0, 50, 3, 2), unit(16, 0, 50, 3, 3)]);
+    b.terrain[3 * b.w + 3] = 3;
+    b.weather = 0;
+    const hp = bySlot(b, 16)!.hp;
+    const evs = doCast(b, 0, 3, 15);
+    expect(evs.filter((e) => e.t === 'cast').map((e) => e.t === 'cast' && e.d)).toEqual([15]);
+    expect(bySlot(b, 16)!.hp).toBe(hp);
+  });
+
   it('援隊書：群体大援助，范围内友军一起回复', () => {
     const b = start([unit(0, 0, 1, 2, 2, { items: [46] }), unit(1, 6, 30, 3, 2), unit(15, 0, 1, 6, 5)]);
     hurt(b, 1, 100);
@@ -320,19 +392,33 @@ describe('策略书与爆彈', () => {
     expect(evs.filter((e) => e.t === 'aid')).toHaveLength(2); // 自己 + 友军
     expect(bySlot(b, 1)!.hp).toBeGreaterThan(100);
     expect(bySlot(b, 0)!.items).not.toContain(46);
+    expect(bySlot(b, 0)!.exp).toBe(0);
   });
 
-  it('爆彈：固定 1500 上下，无视地形防御与智力', () => {
+  it('爆彈击破时不掷士气骰、不获策略经验', () => {
+    const b = start([unit(0, 0, 1, 2, 2, { items: [33] }), unit(15, 0, 1, 2, 4)]);
+    b.rng = 7;
+    const expected = { rng: 7 };
+    rand(expected, 21);
+    const evs = doItem(b, 0, 33, 15);
+    expect(evs.some((e) => e.t === 'exp')).toBe(false);
+    expect([b.stage, b.rng]).toEqual(['won', expected.rng]);
+  });
+
+  it('爆彈：1350–1650，每档 15 点，无视地形防御与智力', () => {
     const b = start([unit(0, 0, 1, 2, 2, { int: 1, items: [33] }), unit(15, 0, 1, 2, 4, { int: 100 })], 7);
     bySlot(b, 15)!.hp = 5000;
     const evs = doItem(b, 0, 33, 15);
     const cast = evs.find((e) => e.t === 'cast')!;
     if (cast.t === 'cast') {
       expect(cast.ok).toBe(true);
-      expect(cast.dmg).toBeGreaterThanOrEqual(1500);
-      expect(cast.dmg).toBeLessThan(1530);
+      expect(cast.dmg).toBeGreaterThanOrEqual(1350);
+      expect(cast.dmg).toBeLessThanOrEqual(1650);
+      expect(cast.dmg % 15).toBe(0);
+      expect(cast.morale).toBeGreaterThanOrEqual(30);
+      expect(cast.morale).toBeLessThanOrEqual(39);
     }
-    expect(bySlot(b, 15)!.hp).toBeLessThan(3501);
+    expect(bySlot(b, 15)!.hp).toBeLessThanOrEqual(3650);
     expect(specOf(33)!.strategyId).toBe(36);
   });
 });

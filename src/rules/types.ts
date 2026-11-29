@@ -20,7 +20,7 @@ export interface Unit {
   y: number;
   on: boolean; // 在场
   confused: boolean;
-  /** 策略造成的混乱还剩几个自己的阶段；0 / 缺省 = 没有时限，只按每回合判定恢复（士气跌落的混乱）。 */
+  /** 旧档兼容字段；DOS 混乱没有固定时限，结算时忽略。 */
   confusedTurns?: number;
   facingLeft?: boolean; // 最后一次移动或出手的朝向；缺省时开局面向敌军
   trainerCopy?: boolean; // 修改器复制出的我军，不顶替原武将触发剧情

@@ -558,7 +558,7 @@ export function castTargets(b: Battle, u: Unit, id: number, free = false): Unit[
   const spec = strategySpec(id);
   if (!spec) return [];
   if (!free && (!knownStrategies(u).includes(id) || u.mp < spec.mp)) return [];
-  const cells: [number, number][] = spec.area === 'all_in_range'
+  const cells: [number, number][] = spec.target === 'ally'
     ? [[u.x, u.y], ...rangeCells(b, u.x, u.y, spec.range | 0x80)]
     : rangeCells(b, u.x, u.y, spec.range | 0x80);
   const inRange = cells.map(([x, y]) => unitAt(b, x, y)).filter((d): d is Unit => !!d?.on);
@@ -581,11 +581,11 @@ function supportNeeded(d: Unit, spec: ReturnType<typeof strategySpec>): boolean 
 function castInto(b: Battle, u: Unit, id: number, d: Unit | undefined, evs: Ev[], free: boolean): Ev[] {
   const spec = strategySpec(id)!;
   if (spec.kind === 'attack') {
-    evs.push(...castAttack(b, u, d!, id));
-    defeated(b, evs);
+    evs.push(...castAttack(b, u, d!, id, free));
   } else {
-    evs.push(...castSupport(b, u, d, id));
+    evs.push(...castSupport(b, u, d, id, free));
   }
+  defeated(b, evs);
   if (!free) u.mp = (u.mp - spec.mp) & 0xff;
   return evs;
 }
@@ -691,46 +691,6 @@ export function endPhase(b: Battle): Ev[] {
   return evs;
 }
 
-/** AI 的补给 / 干扰判断：有伤得较重或士气低落的友军（含自己）时先用回复策略；
- * 智力够高的军师会远远地对智力最低的敌军放混乱 / 士气策略。
- * 只原地施放，不参与走位评估。 */
-function aiSupport(b: Battle, u: Unit): Ev[] | null {
-  if (u.confused) return null;
-  const ids = knownStrategies(u).filter((id) => {
-    const s = strategySpec(id);
-    return !!s && s.target === 'ally' && s.kind !== 'attack' && u.mp >= s.mp;
-  });
-  let best: { id: number; target: Unit | null; score: number } | null = null;
-  for (const id of ids) {
-    const spec = strategySpec(id)!;
-    for (const t of castTargets(b, u, id)) {
-      const missing = 1 - t.hp / maxHp(t.cls, t.level);
-      const score = missing * 100 + (100 - t.morale) * 0.5;
-      if (score < 35) continue;
-      if (!best || score > best.score) best = { id, target: spec.area === 'all_in_range' ? null : t, score };
-    }
-  }
-  if (best) return best.target ? castAt(b, u, best.id, best.target, []) : done(b, u, castInto(b, u, best.id, undefined, [], false));
-
-  // 军师（智力 65 以上）优先用混乱 / 降士气策略，而不是上去肉搏
-  if (u.int < 65) return null;
-  let bad: { id: number; target: Unit; score: number } | null = null;
-  for (const id of knownStrategies(u)) {
-    const spec = strategySpec(id);
-    if (!spec || spec.target !== 'enemy' || spec.kind !== 'support' || u.mp < spec.mp) continue;
-    for (const t of castTargets(b, u, id)) {
-      const status = spec.effects.some((e) => e.type === 'status');
-      if (status && t.confused) continue;
-      const drop = spec.effects.some((e) => e.type === 'morale' && (e.amount ?? 0) < 0);
-      if (drop && t.morale === 0) continue;
-      const score = (100 - t.int) * 0.6 + (drop ? t.morale * 0.3 : 0);
-      if (score < 30) continue;
-      if (!bad || score > bad.score) bad = { id, target: t, score };
-    }
-  }
-  return bad ? castAt(b, u, bad.id, bad.target, []) : null;
-}
-
 /** 推进一步自动行动：一支 AI 部队行动一次，或切换到下一阶段 / 下一回合。 */
 export function aiStep(b: Battle): Ev[] {
   need(b.stage === 'ally' || b.stage === 'enemy', '现在没有自动行动');
@@ -738,13 +698,13 @@ export function aiStep(b: Battle): Ev[] {
   while (b.queue.length) {
     const u = bySlot(b, b.queue.shift()!);
     if (!u || !u.on || u.mode === 7 || u.acted) continue;
-    const healed = aiSupport(b, u);
-    if (healed) return healed;
     const d = decide(b, u);
     if (d.dest !== u.y * b.w + u.x) evs.push(...step(b, u, d.field, d.dest % b.w, Math.floor(d.dest / b.w)));
     u.mode = d.mode;
     u.target = d.preferred;
-    if (d.strategy !== null && d.attack !== null) return castAt(b, u, d.strategy, bySlot(b, d.attack), evs);
+    if (d.strategy !== null) return d.attack === null
+      ? done(b, u, castInto(b, u, d.strategy, undefined, evs, false))
+      : castAt(b, u, d.strategy, bySlot(b, d.attack), evs);
     const t = d.mode === 4 ? undefined : executionTarget(b, u, d.attack);
     if (t) return attackUnit(b, u, t, evs);
     if (u.moved) hooks(b, u, evs);
