@@ -4,9 +4,18 @@
  *
  * 注意：原版像素图里烧死的字（标题图、按钮框、章节横幅背景）不在 DOM 里，改不了。
  */
-import { Converter } from 'opencc-js/t2cn';
+import { ConverterBuilder } from 'opencc-js/core';
+import { Locale } from 'opencc-js/t2cn';
 
-const toHans = Converter({ from: 't', to: 'cn' });
+// 人名的「乾」保留原字，普通词仍按 OpenCC 词典转换。
+const names = [['孫乾', '孙乾'], ['孙乾', '孙乾']] as const;
+const toHans = ConverterBuilder({
+  ...Locale,
+  configs: { t2s: {
+    ...Locale.configs.t2s,
+    conversionChain: Locale.configs.t2s.conversionChain.map((group) => [...group, names]),
+  } },
+})({ from: 't', to: 'cn' });
 export type Script = 'hans' | 'hant';
 const SCRIPT_KEY = 'yjz.script';
 
