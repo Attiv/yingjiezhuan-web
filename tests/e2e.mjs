@@ -224,7 +224,7 @@ await step('标题画面：原版标题图、繁体菜单，没存档时「讀�
   await shot('01-title');
 });
 
-await step('支持作者：收款码配置、关闭与焦点恢复', async () => {
+await step('支持：打赏入口、源码链接、收款码配置与焦点恢复', async () => {
   await verifySupport(page);
 });
 
@@ -655,6 +655,8 @@ await step('手机触屏：横屏布局、单指拖镜头、小地图定位、�
     const viewport = await page.evaluate(() => [visualViewport.width, visualViewport.height]);
     assert.ok(Math.abs(viewport[0] - width) < 1 && Math.abs(viewport[1] - height) < 1, '截图不应恢复桌面视口');
   };
+  assert.equal(await page.isVisible('#touch-rotate'), true, '触屏标题/战场界面都保留旋转按钮');
+  assert.equal(await page.textContent('#touch-rotate'), '转竖屏', '横屏时提供切回竖屏按钮');
   await mobileShot('32-mobile-landscape', 844, 390);
   await page.setViewportSize({ width: 390, height: 844 });
   await session.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
@@ -663,6 +665,14 @@ await step('手机触屏：横屏布局、单指拖镜头、小地图定位、�
     !document.body.classList.contains('compact-battle') &&
     Math.abs(visualViewport.width - 390) < 1 && Math.abs(visualViewport.height - 844) < 1);
   assert.equal(await page.isVisible('#rotate-hint'), true);
+  assert.equal(await page.isVisible('#touch-rotate'), true, '竖屏时旋转按钮仍可见');
+  assert.equal(await page.textContent('#touch-rotate'), '转横屏', '竖屏时提供横屏按钮');
+  await page.evaluate(() => Object.defineProperty(window.screen.orientation, 'lock', {
+    configurable: true, value: async () => { throw new Error('orientation lock unavailable'); },
+  }));
+  await page.click('#touch-rotate');
+  assert.match(await page.textContent('#rotate-message'), /请将手机横持/, '网页不支持锁定方向时给出手动旋转提示');
+  assert.equal(await page.getAttribute('#rotate-hint', 'class'), 'orientation-error');
   const portrait = await page.evaluate(() => {
     const r = document.querySelector('#stage').getBoundingClientRect();
     const v = visualViewport;

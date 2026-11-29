@@ -4,6 +4,9 @@ import { pathToFileURL } from 'node:url';
 export async function verifySupport(page) {
   await page.click('[data-go="support"]');
   await page.waitForFunction(() => document.querySelector('#support').open);
+  assert.equal(await page.textContent('#support-title'), '支持');
+  assert.equal(await page.textContent('#support-intro strong'), '打赏作者');
+  assert.equal(await page.getAttribute('#support .support-source', 'href'), 'https://github.com/Attiv/yingjiezhuan-web');
   assert.ok(await page.evaluate(() => document.querySelector('#support').contains(document.activeElement)), '打赏窗口接管键盘焦点');
   const count = await page.evaluate(() => document.querySelectorAll('#support-methods button').length);
   if (!count) {
@@ -32,7 +35,24 @@ export async function verifySupport(page) {
   await page.click('[data-go="support"]');
   await page.click('#support form button');
   await page.waitForFunction(() => !document.querySelector('#support').open);
-  return count ? `已配置${count}种收款方式，切换、保存链接与关闭正常` : '未配置时显示准备中，焦点和关闭正常';
+  await page.click('[data-go="more"]');
+  await page.waitForFunction(() => document.querySelector('#more').open);
+  await page.fill('#webdav-url', 'https://dav.example/dav/');
+  await page.fill('#webdav-username', 'test-user');
+  await page.fill('#webdav-password', 'do-not-store-this');
+  assert.match(await page.textContent('#webdav-path'), /同步文件：yingjiezhuan-.+-saves\.yjzsave/);
+  await page.click('#more form button');
+  await page.waitForFunction(() => !document.querySelector('#more').open);
+  assert.equal(await page.evaluate(() => Object.entries(localStorage).some(([key, value]) => key.startsWith('yjz.webdav.') && value.includes('do-not-store-this'))), false,
+    'WebDAV 密码不得写入本地存储');
+  await page.click('[data-go="more"]');
+  await page.waitForFunction(() => document.querySelector('#more').open);
+  assert.equal(await page.inputValue('#webdav-url'), 'https://dav.example/dav/');
+  assert.equal(await page.inputValue('#webdav-username'), 'test-user');
+  assert.equal(await page.inputValue('#webdav-password'), '');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#more').open);
+  return count ? `支持入口、源码链接、${count}种收款方式及关闭正常` : '支持入口、源码链接、未配置提示与关闭正常';
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

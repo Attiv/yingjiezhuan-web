@@ -40,23 +40,47 @@
       <div id="guide" hidden></div>
     </main>
     <nav id="touch-controls" aria-label="触屏操作">
+      <button id="touch-rotate" class="btn" aria-label="切换屏幕方向">转横屏</button>
       <button id="touch-log" class="btn" aria-expanded="false" aria-controls="log">战况</button>
       <button id="touch-cancel" class="btn">取消</button>
       <button id="touch-system" class="btn" aria-expanded="false" aria-controls="sys">系统</button>
     </nav>
-    <div id="rotate-hint" role="status">横屏游玩更清楚 · 单指拖动战场移动镜头</div>
+    <div id="rotate-hint" role="status"><span id="rotate-message">横屏游玩更清楚 · 单指拖动战场移动镜头</span></div>
     <div id="safe-area" aria-hidden="true"></div>
     <dialog id="support" class="card support-card" aria-labelledby="support-title" aria-describedby="support-intro">
       <form method="dialog" class="support-head">
-        <h2 id="support-title">支持作者</h2>
-        <button class="btn" aria-label="关闭打赏窗口">关闭</button>
+        <h2 id="support-title">支持</h2>
+        <button class="btn" aria-label="关闭支持窗口">关闭</button>
       </form>
-      <p id="support-intro">如果玩得开心，欢迎随意打赏。感谢你的支持。</p>
+      <p id="support-intro"><strong>打赏作者</strong>：如果玩得开心，欢迎随意支持。感谢你的关注。</p>
       <div id="support-methods" role="group" aria-label="选择收款方式"></div>
       <div id="support-image"></div>
       <p id="support-status" role="status" aria-live="polite"></p>
       <a id="support-save" class="btn" hidden download>保存收款码</a>
       <p id="support-help" hidden>用对应的支付应用扫码；手机上可保存图片后，从相册识别。</p>
+      <a class="btn support-source" href="https://github.com/Attiv/yingjiezhuan-web" target="_blank" rel="noopener noreferrer">查看项目源码</a>
+    </dialog>
+    <dialog id="more" class="card more-card" aria-labelledby="more-title">
+      <form method="dialog" class="support-head">
+        <h2 id="more-title">更多</h2>
+        <button class="btn" aria-label="关闭更多选项">关闭</button>
+      </form>
+      <p class="more-note">WebDAV 使用 HTTPS 手动同步当前剧本的加密存档；密码只在本次窗口打开期间保留。</p>
+      <label class="webdav-field">WebDAV 目录地址
+        <input id="webdav-url" type="url" maxlength="2048" autocomplete="url" placeholder="https://example.com/dav/" inputmode="url">
+      </label>
+      <label class="webdav-field">用户名
+        <input id="webdav-username" type="text" maxlength="512" autocomplete="username">
+      </label>
+      <label class="webdav-field">密码
+        <input id="webdav-password" type="password" maxlength="512" autocomplete="current-password">
+      </label>
+      <p class="webdav-path" id="webdav-path"></p>
+      <div class="row webdav-actions">
+        <button id="webdav-upload" class="btn" type="button">上传并覆盖云端存档</button>
+        <button id="webdav-download" class="btn" type="button">下载并导入存档</button>
+      </div>
+      <p id="more-status" role="status" aria-live="polite"></p>
     </dialog>
     <script type="module" src="/src/main.ts"></script>
   </body>

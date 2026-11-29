@@ -23,7 +23,11 @@ import { compileStory } from './story-source';
 import { makeSaveArchive, parseSaveArchive } from './save-archive';
 import { decryptSaveText, encryptSaveText, EncryptedSaveStorage, isEncryptedSaveText } from './save-crypto';
 import { isSupportOpen, openSupport } from './support';
+import { requestWebDav, webDavArchiveUrl } from './webdav';
 
+declare global {
+  interface Window { AndroidOrientation?: { setOrientation(orientation: 'landscape' | 'portrait'): void } }
+}
 
 const SAVE_KEY = 'yjz.save.v3'; // 流程进度 + 战斗状态
 const CAMERA_FOLLOW_KEY = 'yjz.camera-follow';
@@ -81,6 +85,7 @@ const START_PARTY = ['liu_bei', 'guan_yu', 'zhang_fei'];
 const params = new URLSearchParams(location.search);
 
 const $ = (id: string) => document.getElementById(id)!;
+const moreDialog = $('more') as HTMLDialogElement;
 $('stage').addEventListener('dragstart', (e) => e.preventDefault());
 const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 /** 头像路径；杂兵没有武将头像（face 是 clsN），用一张通用像。 */
@@ -363,7 +368,7 @@ $('talk').addEventListener('click', (e) => {
 // 整屏点击转给当前对白，捕获阶段拦住后面的场景人物和按钮。
 document.addEventListener('click', (e) => {
   const el = $('talk');
-  if (!e.isTrusted || el.hidden || el.contains(e.target as Node) || gateOpen || trainerOpen || guideOpen || isSupportOpen() || saveListEl()?.hidden === false) return;
+  if (!e.isTrusted || el.hidden || el.contains(e.target as Node) || gateOpen || trainerOpen || guideOpen || isSupportOpen() || moreDialog.open || saveListEl()?.hidden === false) return;
   e.preventDefault();
   e.stopPropagation();
   el.click();
@@ -1526,7 +1531,7 @@ async function exportSaves() {
   }
 }
 
-async function importSaves(file: File) {
+async function importSaves(file: File, overwriteConfirmed = false) {
   try {
     if (file.size > 10 * 1024 * 1024) throw new Error('存档文件不能超过 10 MB。');
     const fileText = await file.text();
@@ -1535,7 +1540,7 @@ async function importSaves(file: File) {
     if (archive.auto && !archive.auto.battle) throw new Error('自动档缺少有效的战斗进度。');
     const wasOpen = saveListEl()?.hidden === false;
     const previousMode = saveMode;
-    if (hasSaves()) {
+    if (hasSaves() && !overwriteConfirmed) {
       closeSaveList();
       const replace = await confirmBox('导入存档会覆盖当前手动档和自动档，继续吗？');
       if (!replace) {
@@ -1712,6 +1717,147 @@ function openSaveList(use: 'save' | 'load') {
   el.hidden = false;
   renderSaveList();
 }
+
+const webDavSettingsKey = `yjz.webdav.${CAMPAIGN.id}`;
+const webDavDirectory = $('webdav-url') as HTMLInputElement;
+const webDavUsername = $('webdav-username') as HTMLInputElement;
+const webDavPassword = $('webdav-password') as HTMLInputElement;
+const webDavUpload = $('webdav-upload') as HTMLButtonElement;
+const webDavDownload = $('webdav-download') as HTMLButtonElement;
+const webDavStatus = $('more-status');
+const webDavPath = $('webdav-path');
+let webDavUploadArmed = false;
+let pendingWebDavArchive: string | null = null;
+let webDavBusy = false;
+
+function updateWebDavPath() {
+  try {
+    const archiveUrl = new URL(webDavArchiveUrl(webDavDirectory.value.trim(), CAMPAIGN.id));
+    webDavPath.textContent = `同步文件：${archiveUrl.pathname.split('/').pop()}`;
+  } catch { webDavPath.textContent = `同步文件：按当前剧本自动命名`; }
+}
+function resetWebDavConfirmation() {
+  webDavUploadArmed = false;
+  pendingWebDavArchive = null;
+  webDavUpload.textContent = '上传并覆盖云端存档';
+  webDavDownload.textContent = '下载并导入存档';
+}
+function syncWebDavButtons() {
+  webDavUpload.disabled = webDavBusy || !hasSaves();
+  webDavDownload.disabled = webDavBusy;
+}
+function rememberWebDavSettings() {
+  try { localStorage.setItem(webDavSettingsKey, JSON.stringify({ url: webDavDirectory.value, username: webDavUsername.value })); }
+  catch { /* 同步设置只是偏好，不能因浏览器存储不可用而阻止请求。 */ }
+}
+function webDavError(error: unknown): string {
+  const message = error instanceof Error ? error.message : '未知错误。';
+  return error instanceof TypeError && !window.__yjzAndroidApp
+    ? `${message} 网页端请确认 WebDAV 服务器已允许当前网站跨域访问（CORS）。`
+    : message;
+}
+
+function openMore() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(webDavSettingsKey) ?? '{}') as { url?: unknown; username?: unknown };
+    webDavDirectory.value = typeof saved.url === 'string' ? saved.url : '';
+    webDavUsername.value = typeof saved.username === 'string' ? saved.username : '';
+  } catch { webDavDirectory.value = webDavUsername.value = ''; }
+  webDavPassword.value = '';
+  webDavStatus.textContent = '';
+  resetWebDavConfirmation();
+  updateWebDavPath();
+  syncWebDavButtons();
+  if (!moreDialog.open) moreDialog.showModal();
+}
+
+function readWebDavForm() {
+  const url = webDavArchiveUrl(webDavDirectory.value.trim(), CAMPAIGN.id);
+  const username = webDavUsername.value.trim();
+  const password = webDavPassword.value;
+  if (!!username !== !!password || username.includes(':')) throw new Error('用户名和密码需同时填写，且用户名不能包含冒号。');
+  rememberWebDavSettings();
+  return { url, username, password };
+}
+
+async function uploadWebDavArchive() {
+  try {
+    const config = readWebDavForm();
+    webDavBusy = true;
+    syncWebDavButtons();
+    webDavStatus.textContent = '正在加密并上传…';
+    await saveStorage.flush();
+    const list = readSaveList();
+    const archive = makeSaveArchive(CAMPAIGN.id, { slots: list.slots, last: list.last, auto: readAutoSave() });
+    const encrypted = await encryptSaveText(archive);
+    await requestWebDav('PUT', config.url, config.username, config.password, encrypted);
+    webDavStatus.textContent = '已上传；云端同名存档已覆盖。';
+  } catch (error) { webDavStatus.textContent = webDavError(error); }
+  finally { webDavBusy = false; syncWebDavButtons(); }
+}
+
+webDavUpload.addEventListener('click', () => {
+  if (!webDavUploadArmed) {
+    try { readWebDavForm(); }
+    catch (error) { webDavStatus.textContent = webDavError(error); return; }
+    webDavUploadArmed = true;
+    webDavUpload.textContent = '确认上传并覆盖';
+    webDavStatus.textContent = '上传会覆盖服务器上的同名云端存档，请再次确认。';
+    return;
+  }
+  resetWebDavConfirmation();
+  void uploadWebDavArchive();
+});
+
+webDavDownload.addEventListener('click', async () => {
+  if (webDavBusy) return;
+  if (pendingWebDavArchive !== null) {
+    const encrypted = pendingWebDavArchive;
+    webDavBusy = true;
+    syncWebDavButtons();
+    moreDialog.close();
+    await importSaves(new File([encrypted], `yingjiezhuan-${CAMPAIGN.id}-saves.yjzsave`), true);
+    webDavBusy = false;
+    syncWebDavButtons();
+    return;
+  }
+  try {
+    const config = readWebDavForm();
+    webDavBusy = true;
+    syncWebDavButtons();
+    webDavStatus.textContent = '正在下载…';
+    const encrypted = await requestWebDav('GET', config.url, config.username, config.password);
+    if (!isEncryptedSaveText(encrypted)) throw new Error('云端文件不是受支持的加密存档。');
+    if (hasSaves()) {
+      pendingWebDavArchive = encrypted;
+      webDavDownload.textContent = '确认覆盖并导入';
+      webDavStatus.textContent = '云端存档已取得；确认后会替换本机全部手动档和自动档。';
+      return;
+    }
+    moreDialog.close();
+    await importSaves(new File([encrypted], `yingjiezhuan-${CAMPAIGN.id}-saves.yjzsave`), true);
+  } catch (error) { webDavStatus.textContent = webDavError(error); }
+  finally { webDavBusy = false; syncWebDavButtons(); }
+});
+
+for (const input of [webDavDirectory, webDavUsername, webDavPassword]) {
+  input.addEventListener('input', () => {
+    resetWebDavConfirmation();
+    webDavStatus.textContent = '';
+    updateWebDavPath();
+    syncWebDavButtons();
+    if (input !== webDavPassword) rememberWebDavSettings();
+  });
+}
+moreDialog.addEventListener('keydown', (event) => event.stopPropagation());
+moreDialog.addEventListener('click', (event) => {
+  if (event.target === moreDialog) moreDialog.close();
+});
+moreDialog.addEventListener('close', () => {
+  webDavPassword.value = '';
+  resetWebDavConfirmation();
+  try { rememberWebDavSettings(); } catch { /* 配置只是偏好，存储不可用时不阻挡退出 */ }
+});
 
 // ---------------------------------------------------------------- 修改器 ----
 /** 舞台左上角的热区（舞台坐标）：在这里连点三下打开密码框。 */
@@ -2032,6 +2178,7 @@ $('screen').addEventListener('click', (e) => {
   if (go === 'import') openSaveList('load');
   if (go === 'script') toggleScriptMode();
   if (go === 'support') openSupport();
+  if (go === 'more') openMore();
   if (go === 'title') showTitle();
 });
 
@@ -2046,7 +2193,7 @@ function showTitle(note = '') {
     `<div class="row"><button class="btn" data-go="start">開始新遊戲</button><button class="btn" data-go="load"${hasSaves() ? '' : ' disabled'}>讀取存檔</button>` +
     '<button class="btn" data-go="import">导入存档</button>' +
     `<button class="btn" data-go="script" data-script-label>${scriptLabel()}</button></div>` +
-    '<button class="btn title-support" data-go="support">支持作者</button>' +
+    '<div class="row title-extras"><button class="btn" data-go="support">支持</button><button class="btn" data-go="more">更多</button></div>' +
     (note ? `<p class="sub" style="margin:10px 0 0">${esc(note)}</p>` : ''));
 }
 function closeGuide() {
@@ -2313,7 +2460,8 @@ const sysButtons: [string, string, () => void][] = [
   }],
   ['存档', '', () => openSaveList('save')],
   ['读档', '', () => mode === 'idle' && openSaveList('load')],
-  ['支持作者', 'support-toggle wide', openSupport],
+  ['支持', 'support-toggle', openSupport],
+  ['更多', 'more-toggle wide', openMore],
 ];
 $('sys').replaceChildren(...sysButtons.map(([label, cls, on]) => {
   const btn = document.createElement('button');
@@ -2331,7 +2479,7 @@ $('sys').replaceChildren(...sysButtons.map(([label, cls, on]) => {
 initScript();
 
 document.addEventListener('keydown', (e) => {
-  if (isSupportOpen()) return;
+  if (isSupportOpen() || moreDialog.open) return;
   if (e.key === 'Escape' && guideOpen) return closeGuide();
   if (e.key === 'Escape' && saveListEl()?.hidden === false) return closeSaveList();
   if (e.key === 'Escape' && trainerOpen) return closeTrainer();
@@ -2366,6 +2514,37 @@ const touchLayout = matchMedia('(pointer: coarse)');
 document.addEventListener('contextmenu', (e) => {
   if (touchLayout.matches && e.target instanceof Element && !e.target.closest('input, textarea, [contenteditable]')) e.preventDefault();
 });
+const rotateButton = $('touch-rotate') as HTMLButtonElement;
+const rotateMessage = $('rotate-message');
+const defaultRotateMessage = '横屏游玩更清楚 · 单指拖动战场移动镜头';
+let rotateHintTimer = 0;
+function syncRotateButton() {
+  const portrait = (visualViewport?.height ?? innerHeight) > (visualViewport?.width ?? innerWidth);
+  const label = portrait ? '转横屏' : '转竖屏';
+  rotateButton.textContent = label;
+  rotateButton.setAttribute('aria-label', `切换至${portrait ? '横屏' : '竖屏'}`);
+}
+rotateButton.onclick = async () => {
+  const target = (visualViewport?.height ?? innerHeight) > (visualViewport?.width ?? innerWidth) ? 'landscape' : 'portrait';
+  try {
+    if (window.AndroidOrientation) window.AndroidOrientation.setOrientation(target);
+    else {
+      const orientation = window.screen.orientation as ScreenOrientation & { lock?: (value: 'landscape' | 'portrait') => Promise<void> };
+      if (!orientation?.lock) throw new Error('unsupported');
+      await orientation.lock(target);
+    }
+    $('rotate-hint').classList.remove('orientation-error');
+    rotateMessage.textContent = defaultRotateMessage;
+  } catch {
+    rotateMessage.textContent = target === 'landscape' ? '请将手机横持，获得更清楚的视野。' : '请将手机竖持。';
+    $('rotate-hint').classList.add('orientation-error');
+    clearTimeout(rotateHintTimer);
+    rotateHintTimer = window.setTimeout(() => {
+      $('rotate-hint').classList.remove('orientation-error');
+      rotateMessage.textContent = defaultRotateMessage;
+    }, 3000);
+  }
+};
 function closeTouchSystem() {
   document.body.classList.remove('system-open');
   $('touch-system').setAttribute('aria-expanded', 'false');
@@ -2393,6 +2572,7 @@ function fit() {
   const [left, right, top, bottom] = [safe.paddingLeft, safe.paddingRight, safe.paddingTop, safe.paddingBottom].map(parseFloat);
   const touch = touchLayout.matches;
   const portrait = touch && height > width;
+  syncRotateButton();
   const inBattle = $('screen').hidden || $('screen').classList.contains('over-battle');
   const overlaysOpen = saveListEl()?.hidden === false || trainerOpen || guideOpen || gateOpen;
   const compact = touch && !portrait && inBattle && $('duelplay').hidden && !overlaysOpen;

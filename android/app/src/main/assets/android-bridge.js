@@ -1,4 +1,5 @@
 (() => {
+  window.__yjzAndroidApp = true;
   if (window.__yjzAndroidFiles || !window.AndroidFiles) return;
   window.__yjzAndroidFiles = true;
   const save = async (anchor) => {

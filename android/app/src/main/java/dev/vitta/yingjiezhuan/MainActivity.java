@@ -2,6 +2,7 @@ package dev.vitta.yingjiezhuan;
 
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -11,6 +12,7 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.webkit.ValueCallback;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -24,9 +26,13 @@ import androidx.webkit.WebViewFeature;
 import androidx.activity.ComponentActivity;
 import androidx.activity.OnBackPressedCallback;
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.InputStreamReader;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import org.json.JSONObject;
@@ -34,6 +40,7 @@ import org.json.JSONObject;
 public final class MainActivity extends ComponentActivity {
     private static final String ORIGIN = "https://appassets.androidplatform.net";
     private static final int IMPORT_FILE = 1, EXPORT_FILE = 2;
+    private static final int MAX_ARCHIVE_BYTES = 10 * 1024 * 1024;
     private WebView webView;
     private ValueCallback<Uri[]> fileCallback;
     private byte[] pendingExport;
@@ -43,6 +50,8 @@ public final class MainActivity extends ComponentActivity {
         webView = new WebView(this);
         webView.setBackgroundColor(0xff0c1430);
         setContentView(webView);
+        webView.addJavascriptInterface(new OrientationBridge(), "AndroidOrientation");
+        webView.addJavascriptInterface(new WebDavBridge(), "AndroidWebDav");
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -115,6 +124,87 @@ public final class MainActivity extends ComponentActivity {
             while ((line = reader.readLine()) != null) script.append(line).append('\n');
             return script.toString();
         } catch (Exception error) { throw new IllegalStateException("Missing Android file bridge", error); }
+    }
+
+    private final class OrientationBridge {
+        @JavascriptInterface public void setOrientation(String orientation) {
+            int requested = "landscape".equals(orientation)
+                ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                : "portrait".equals(orientation) ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+            if (requested != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+                runOnUiThread(() -> setRequestedOrientation(requested));
+            }
+        }
+    }
+
+    private final class WebDavBridge {
+        @JavascriptInterface public void request(String id, String method, String address, String authorization, String body) {
+            if (id == null || !id.matches("[A-Za-z0-9-]{1,80}")) return;
+            new Thread(() -> {
+                int status = 0;
+                String responseBody = "", errorMessage = "";
+                HttpURLConnection connection = null;
+                try {
+                    if (address == null || address.length() > 2048) throw new IllegalArgumentException("WebDAV 地址无效。");
+                    Uri uri = Uri.parse(address);
+                    if (!("GET".equals(method) || "PUT".equals(method)) || !"https".equals(uri.getScheme()) ||
+                            uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null) {
+                        throw new IllegalArgumentException("WebDAV 地址无效。");
+                    }
+                    if (authorization != null && !authorization.isEmpty() &&
+                            (authorization.length() > 4096 || !authorization.startsWith("Basic ") ||
+                                authorization.contains("\r") || authorization.contains("\n"))) {
+                        throw new IllegalArgumentException("WebDAV 账号信息无效。");
+                    }
+                    byte[] bytes = "PUT".equals(method) ? body.getBytes(StandardCharsets.UTF_8) : new byte[0];
+                    if (bytes.length > MAX_ARCHIVE_BYTES) throw new IllegalArgumentException("存档超过 10 MB，无法上传。");
+                    connection = (HttpURLConnection) new URL(address).openConnection();
+                    connection.setConnectTimeout(15000);
+                    connection.setReadTimeout(20000);
+                    connection.setInstanceFollowRedirects(false);
+                    connection.setUseCaches(false);
+                    connection.setRequestMethod(method);
+                    if (authorization != null && !authorization.isEmpty()) connection.setRequestProperty("Authorization", authorization);
+                    if ("PUT".equals(method)) {
+                        connection.setDoOutput(true);
+                        connection.setRequestProperty("Content-Type", "application/octet-stream");
+                        connection.setFixedLengthStreamingMode(bytes.length);
+                        try (OutputStream stream = connection.getOutputStream()) { stream.write(bytes); }
+                    }
+                    status = connection.getResponseCode();
+                    if (status >= 200 && status < 300 && "GET".equals(method)) {
+                        try (InputStream stream = connection.getInputStream()) { responseBody = readWebDavBody(stream); }
+                    }
+                } catch (Exception exception) {
+                    status = 0;
+                    errorMessage = exception instanceof IllegalArgumentException ? exception.getMessage() :
+                        "连接失败，请检查网络、地址和 HTTPS 证书。";
+                    Log.w("Yingjiezhuan", "WebDAV request failed", exception);
+                } finally {
+                    if (connection != null) connection.disconnect();
+                }
+                int resultStatus = status;
+                String resultBody = responseBody, resultError = errorMessage;
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    String script = "window.__yjzWebDavResolve?.(" + JSONObject.quote(id) + "," + resultStatus + "," +
+                        JSONObject.quote(resultBody) + "," + JSONObject.quote(resultError) + ")";
+                    webView.evaluateJavascript(script, null);
+                });
+            }, "webdav-sync").start();
+        }
+
+        private String readWebDavBody(InputStream stream) throws Exception {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = stream.read(buffer)) != -1) {
+                if (output.size() + read > MAX_ARCHIVE_BYTES) throw new IllegalArgumentException("云端存档超过 10 MB，已拒绝下载。");
+                output.write(buffer, 0, read);
+            }
+            return new String(output.toByteArray(), StandardCharsets.UTF_8);
+        }
     }
 
     private void exportFile(String message) {
