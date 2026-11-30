@@ -7,7 +7,7 @@ export async function verifyCombatAnimation(page) {
     const { scene } = window.__yjz;
     const cam = scene.cameras.main;
     const saved = { b: scene.b, speed: scene.speed, follow: scene.isCameraFollowEnabled(), canPan: scene.canPan, scroll: [cam.scrollX, cam.scrollY] };
-    const b = { ...structuredClone(scene.b), level: 'combat-animation-regression' };
+    const b = structuredClone(scene.b);
     b.units = [0, 15].map((slot, i) => ({ ...b.units[0], slot, x: 5 + i, y: 5, on: true }));
     const checks = [];
     try {
