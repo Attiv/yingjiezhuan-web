@@ -47,6 +47,54 @@ export async function verifyCombatAnimation(page) {
         if (scene.children.list.some(child => child.type === 'Container' && child.depth === 20)) throw new Error('特写结束必须销毁双方队形');
         checks.push(`${attackerHp}/${defenderHp}兵显示${expected.join('/')}人，命中与击破不改变本次人数`);
       }
+      scene.setAnimSpeed(0.35);
+      for (const [cls, defenderCls, counter, label] of [
+        [0, 0, false, '步兵'], [6, 0, false, '骑兵'], [0, 5, false, '迎战投石车'],
+        [0, 0, true, '反击'], [3, 0, false, '弓兵'], [4, 0, false, '弩兵'], [5, 0, false, '投石车'],
+      ]) {
+        const [a, d] = counter ? [15, 0] : [0, 15];
+        Object.assign(b.units.find(u => u.slot === a), { cls, hp: 2400 });
+        Object.assign(b.units.find(u => u.slot === d), { cls: defenderCls, hp: 2400 });
+        await scene.setBattle(b);
+        const samples = [];
+        const sample = () => {
+          const box = scene.children.list.find(child => child.type === 'Container' && child.depth === 20);
+          return box?.list.filter(child => child.type === 'Container').map(group => ({
+            x: group.x, width: group.list[0].displayWidth, anim: group.list[0].anims.currentAnim?.key,
+          }));
+        };
+        const record = () => { const state = sample(); if (state) samples.push(state); };
+        let impacts = 0, atImpact, closedAtEnd = false;
+        scene.events.on('postupdate', record);
+        try {
+          await scene.play({ t: 'hit', a, d, dmg: 1, morale: 0, counter }, () => {
+            impacts++;
+            atImpact = sample();
+          }, () => { closedAtEnd = !sample(); });
+        } finally { scene.events.off('postupdate', record); }
+        if (impacts !== 1 || !closedAtEnd) throw new Error(`${label}必须命中一次并在动画结束时清理特写`);
+        const initialGap = samples[0][1].x - samples[0][0].x;
+        const attack = samples.find(state => state[0].anim?.endsWith(':attack'));
+        if (!attack) throw new Error(`${label}没有出手动画`);
+        const attackGap = attack[1].x - attack[0].x;
+        if (cls < 3 || cls > 5) {
+          if (attackGap >= initialGap * 0.7 || attackGap >= Math.min(...attack.map(s => s.width)))
+            throw new Error(`${label}必须先走到近身距离再出手`);
+          if (!samples.some(state => state.every(s => s.anim?.endsWith(':walk'))))
+            throw new Error(`${label}行进时双方必须播放行走姿势`);
+          if (Math.abs(atImpact[1].x - atImpact[0].x - attackGap) > 1)
+            throw new Error(`${label}必须在碰面位置命中，不能跳回列阵位`);
+        } else if (Math.abs(attackGap - initialGap) > 1 || samples.some(state => state.some(s => s.anim?.endsWith(':walk')))) {
+          throw new Error(`${label}应保持射击距离`);
+        }
+        checks.push(`${label}：${cls >= 3 && cls <= 5 ? '保持距离射击' : '行进碰面后交锋'}，命中与清理正常`);
+      }
+      scene.setAnimSpeed(0);
+      let impacts = 0;
+      await scene.play({ t: 'hit', a: 0, d: 15, dmg: 1, morale: 0, counter: false }, () => { impacts++; });
+      if (impacts !== 1 || scene.children.list.some(child => child.type === 'Container' && child.depth === 20))
+        throw new Error('减少动态效果时必须跳过特写并且只结算一次命中');
+      checks.push('减少动态效果：跳过行进特写，命中一次');
       return checks;
     } finally {
       scene.setAnimSpeed(saved.speed);

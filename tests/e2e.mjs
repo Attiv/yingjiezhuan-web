@@ -1000,13 +1000,13 @@ await step('战斗特写：待机 60 帧呼吸、出手 60 帧、受击 30 帧�
   assert.ok(during(att, 0, 59).length >= 8, `攻方待机应播够呼吸帧，实际 ${during(att, 0, 59).length} 帧`);
   assert.ok(during(att, 60, 119).length >= 25, `攻方出手应播到 60~119 帧，实际 ${during(att, 60, 119).length} 帧`);
   assert.ok(during(def, 120, 149).length >= 8, `守方应播受击帧，实际 ${during(def, 120, 149).length} 帧`);
-  const firstAttack = att.findIndex((f) => f >= 60);
-  const firstHurt = def.findIndex((f) => f >= 120);
+  const firstAttack = att.findIndex((f) => f >= 60 && f <= 119);
+  const firstHurt = def.findIndex((f) => f >= 120 && f <= 149);
   assert.ok(firstAttack > 3, '先待机呼吸，再出手');
-  // 亮相到出手不该干等：以前滑入 280ms + 站桩 780ms，玩家会觉得「等了一会儿才打」
+  // 近战包含双方行进碰面，亮相到出手仍应紧凑。
   const lead = seenFrames[firstAttack][2] - seenFrames[0][2];
   console.log(`    特写亮相 → 出手 ${Math.round(lead)}ms`);
-  assert.ok(lead < 700, `特写亮相到挥刀应紧凑，实际 ${Math.round(lead)}ms`);
+  assert.ok(lead < 950, `特写亮相到挥刀应紧凑，实际 ${Math.round(lead)}ms`);
   assert.ok(firstHurt > firstAttack, '守方的受击不应早于攻方出手');
   assert.equal((await state()).round, 2);
 });

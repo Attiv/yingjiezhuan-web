@@ -44,13 +44,14 @@ export interface Manifest {
   /** 战斗特写：攻击时盖在战场上的一条横幅，左攻右守，按兵力摆放同兵种演员。不写就没有特写。 */
   cutin?: { background?: string; actors: Record<string, Actor> }; // 演员按部队名字、`cls兵种号`、`*` 的顺序找
 }
-/** 特写里的一个演员：一张等宽等高的帧图集（图本身朝右），加三个动作各自的帧序列。 */
+/** 特写里的一个演员：一张等宽等高的帧图集（图本身朝右），加各动作的帧序列。 */
 export interface Actor {
   sheet: string; // 图集文件（相对 assets/）
   frameWidth: number;
   frameHeight: number;
   scale?: number; // 显示倍数；不写就放大到横幅高度的八成
-  anims: Record<'idle' | 'attack' | 'hurt', { frames: number[]; fps: number; impact?: number }>; // impact：attack 的第几帧算命中，不写 = 最后一帧
+  anims: Record<'idle' | 'attack' | 'hurt', { frames: number[]; fps: number; impact?: number }>
+    & { walk?: { frames: number[]; fps: number } }; // impact：attack 的第几帧算命中，不写 = 最后一帧
 }
 /** 清单里没有图的关卡用占位画法，这是各地形码的底色（平原、树林、山地、河流、桥梁、城墙…）。 */
 const TERRAIN_TINT = ['#cdbb8a', '#5f8f4e', '#9a7b55', '#4f86c6', '#b08a5a', '#77777f', '#b9b4a8', '#a9c078', '#d9a05a', '#6d5a48',
@@ -428,23 +429,25 @@ export class BattleScene extends Phaser.Scene {
   private prepare(ac: Actor) {
     const key = `actor:${ac.sheet}`;
     const total = this.textures.exists(key) ? this.textures.get(key).frameTotal - 1 : 0; // 不算整图那一帧
-    for (const name of ['idle', 'attack', 'hurt'] as const) {
+    for (const name of ['idle', 'walk', 'attack', 'hurt'] as const) {
       const an = ac.anims?.[name];
+      if (name === 'walk' && !an) continue;
       if (!an?.frames?.length || !(an.fps > 0) || an.frames.some((f) => !Number.isInteger(f) || f < 0 || f >= total))
         return console.error(`战斗特写：图集 ${ac.sheet}（共 ${total} 帧）的 ${name} 动作帧表不对`);
     }
-    for (const name of ['idle', 'attack', 'hurt'] as const) {
+    for (const name of ['idle', 'walk', 'attack', 'hurt'] as const) {
       const an = ac.anims[name];
+      if (!an) continue;
       if (!this.anims.exists(`${key}:${name}`))
         // 掉帧时宁可放慢也不跳帧：像素动画一跳帧就会「顿一下」，不像原版那样连续。
-        this.anims.create({ key: `${key}:${name}`, frames: this.anims.generateFrameNumbers(key, { frames: an.frames }), frameRate: an.fps, repeat: name === 'idle' ? -1 : 0, skipMissedFrames: false });
+        this.anims.create({ key: `${key}:${name}`, frames: this.anims.generateFrameNumbers(key, { frames: an.frames }), frameRate: an.fps, repeat: name === 'idle' || name === 'walk' ? -1 : 0, skipMissedFrames: false });
     }
     this.ready.set(ac, key);
   }
   /** 这两支部队交手时有没有特写可播。 */
   hasCutin = (a: Unit, d: Unit) => [a, d].every((u) => this.ready.has(this.actorOf(u)!));
 
-  /** 战斗特写：横幅盖在战场上，左攻右守。攻方播 attack，到命中帧时回调并让守方播 hurt，然后各自回到 idle。 */
+  /** 战斗特写：近战双方走到碰面再出手，远程保持距离；命中帧同步伤害与受击。 */
   private async cutin(a: Unit, d: Unit, defenderHp: number, onImpact?: () => void) {
     const h = 160 * RES, top = (this.viewH - h) / 2;
     const box = this.add.container(0, top + 14 * RES).setDepth(20).setAlpha(0);
@@ -453,7 +456,7 @@ export class BattleScene extends Phaser.Scene {
       const ac = this.actorOf(u)!;
       const key = this.ready.get(ac)!;
       const home = this.viewW * (left ? 0.28 : 0.72);
-      const s = this.add.container(home + (left ? -1 : 1) * 42 * RES, h - 4 * RES);
+      const s = this.add.container(home, h - 4 * RES);
       // 繁体 DOS MAIN.EXE 0x31f34..0x31f50：交手前兵力每600多一人，最多5人，本次演出中不减员。
       const count = Math.min(5, Math.floor(hp / 600) + 1);
       const slots = [[0, 0], [-20, -24], [-40, -48], [-40, 0], [-60, -24]];
@@ -474,17 +477,21 @@ export class BattleScene extends Phaser.Scene {
       return { s, sprites, key, ac, home, breath, baseY };
     };
     const [att, def] = [actor(a, true, this.hpOf(a.slot)), actor(d, false, defenderHp)];
+    const ranged = TB.range[a.cls] >= 2 && TB.range[a.cls] !== 255;
     box.setScrollFactor(0, 0, true); // 钉在画面上，不跟地图卷动
-    await Promise.all([
-      this.tween({ targets: box, y: top, alpha: 1, duration: 150, ease: 'Cubic.easeOut' }),
-      this.tween({ targets: att.s, x: att.home, duration: 190, ease: 'Cubic.easeOut' }),
-      this.tween({ targets: def.s, x: def.home, duration: 190, ease: 'Cubic.easeOut' }),
-    ]);
-    // 亮相一下就出手：原版特写不是站着喘半天气才挥刀。演员入场时 idle 已在播，
-    // 所以这里再留 260ms 就能看到呼吸，又不会让「等一会儿才打」。
-    await this.wait(260);
-    // 出手时停掉呼吸补间并归位，免得挥刀的人还在上下飘
+    await this.tween({ targets: box, y: top, alpha: 1, duration: 150, ease: 'Cubic.easeOut' });
+    await this.wait(ranged ? 260 : 80);
+    // 行进与挥刀时脚下固定，避免呼吸补间让整队上下漂浮。
     for (const act of [att, def]) { act.breath.stop(); act.s.y = act.baseY; }
+    if (!ranged) {
+      const gap = Math.min(52 * RES, this.viewW * 0.22);
+      att.home = (this.viewW - gap) / 2;
+      def.home = (this.viewW + gap) / 2;
+      for (const act of [att, def]) act.sprites.forEach((s) => s.play(`${act.key}:${act.ac.anims.walk ? 'walk' : 'idle'}`));
+      await Promise.all([att, def].map((act) => this.tween({ targets: act.s, x: act.home, duration: 400, ease: 'Linear' })));
+      for (const act of [att, def]) act.sprites.forEach((s) => s.play(`${act.key}:idle`));
+      await this.wait(60);
+    }
     await new Promise<void>((done) => {
       const at = att.ac.anims.attack.impact ?? att.ac.anims.attack.frames.length - 1;
       let hit = false;
@@ -504,7 +511,7 @@ export class BattleScene extends Phaser.Scene {
       att.sprites.forEach((s) => s.play(`${att.key}:attack`));
       if (at <= 0) impact();
     });
-    // 收招后回到待机，继续呼吸一会儿再连横幅一起淡出收起
+    // 收招后回到待机，再连横幅一起淡出收起。
     await this.wait(520);
     await this.tween({ targets: box, alpha: 0, y: top - 10 * RES, duration: 190, ease: 'Cubic.easeIn' });
     att.breath.stop();
