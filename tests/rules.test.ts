@@ -28,6 +28,30 @@ const cells = (b: Battle, slot: number) => {
   return out;
 };
 
+it.each([1, 16])('任意我军相邻事件不会被自动行动的部队槽位%s触发', (slot) => {
+  const b = start(level([
+    unit(0, 0, 99, 1, 1),
+    unit(15, 0, 99, 2, 0, { key: 'boss' }),
+    unit(slot, 0, 1, 1, 0, { mode: 1 }),
+  ], { events: [{ trigger: { type: 'adjacent', b: 'boss' }, actions: [{ op: 'drama', scene: 'contact' }] }] }));
+  b.stage = slot < 15 ? 'ally' : 'enemy';
+  b.queue = [slot];
+  const evs = aiStep(b);
+  expect(evs.some((e) => e.t === 'hit')).toBe(true);
+  expect(evs.some((e) => e.t === 'drama' && e.scene === 'contact')).toBe(false);
+});
+
+it('矩形区域触发包括边界和内部，不会把矩形外的格子当作区域', () => {
+  for (let y = 0; y < 9; y++) for (let x = 0; x < 9; x++) {
+    if (x === 8 && y === 8) continue;
+    const b = start(level([unit(0, 0, 1, x, y), unit(15, 0, 1, 8, 8)], {
+      events: [{ trigger: { type: 'reach', pos: [2, 3], area: [2, 3, 6, 4] }, actions: [{ op: 'drama', scene: 'area' }] }],
+    }));
+    const evs = doWait(b, 0);
+    expect(evs.some((e) => e.t === 'drama' && e.scene === 'area'), `${x},${y}`).toBe(x >= 2 && x <= 6 && y >= 3 && y <= 4);
+  }
+});
+
 describe('数值（对照：轩辕春秋 tid=1092 实测表）', () => {
   it('武力 → 基本攻击力 8 组对照值全部吻合', () => {
     // 帖中「基本攻击力」= 攻击力 ÷ (等级+10)，短兵修正为 0；取等级 0 时攻击力应为表值×10

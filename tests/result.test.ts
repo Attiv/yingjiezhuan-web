@@ -76,7 +76,7 @@ describe('战斗结算', () => {
     expect(tally(b, { reward: lv.reward, turnLimit: lv.turnLimit }).rounds).toBe(3);
   });
 
-  it('70 场战斗都能算：上榜人数等于出征人数，兵种名与等级对得上', () => {
+  it('70 场战斗都能算：上榜包含编成与自动出场的我军，兵种名与等级对得上', () => {
     const ids = SCRIPT.steps.filter((s) => s.t === 'battle').map((s) => (s as { level: string }).level);
     const r = roster();
     for (const [n, id] of ids.entries()) {
@@ -85,7 +85,8 @@ describe('战斗结算', () => {
       const { b } = newBattle(lv, n + 1, r, { deploy });
       b.stage = 'won';
       const t = tally(b, { reward: lv.reward, turnLimit: lv.turnLimit });
-      expect(t.rows.length, `${id} 上榜人数`).toBe(deploy.length);
+      const fixed = lv.units.filter((u) => !u.off && u.mode === 7).length;
+      expect(t.rows.length, `${id} 上榜人数`).toBe(deploy.length + fixed);
       for (const row of t.rows) {
         expect(row.className.length, `${id} ${row.name} 兵种`).toBeGreaterThan(0);
         expect(row.level, `${id} ${row.name} 等级`).toBeGreaterThan(0);

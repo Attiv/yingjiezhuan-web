@@ -73,6 +73,7 @@ export interface EventTrigger {
   who?: string | null; // reach：谁到达（null = 任意我方）
   pos?: [number, number]; // reach：目标格
   radius?: number; // reach：半径，0 = 正好这一格
+  area?: [number, number, number, number]; // reach：矩形区域的左上、右下（均含边界）
   target?: string; // unit_defeated：哪支部队被击破
 }
 
@@ -296,7 +297,7 @@ function act(b: Battle, a: BAction, u: Unit | null, evs: Ev[]): void {
     case 'drama': evs.push({ t: 'drama', scene: a.scene }); break;
     case 'flag': b.vars[a.flag] = a.value; break;
     case 'ai':
-      if (target) {
+      if (target && target.mode !== 7) {
         target.mode = a.mode;
         target.goal = a.goal ?? null;
         target.target = a.prefer ? (findUnit(b, a.prefer)?.slot ?? null) : null;
@@ -381,12 +382,17 @@ function match(b: Battle, t: EventTrigger, kind: 'turn_start' | 'act' | 'unit_de
   if (t.type === 'unit_defeated') return !u.trainerCopy && (u.key === t.target || u.name === t.target);
   if (!u.on) return false;
   if (t.type === 'adjacent') {
+    if (!t.a && (!friendly(u.slot) || u.mode !== 7)) return false;
     const a = t.a ? findUnit(b, t.a) : u;
     const o = t.b ? findUnit(b, t.b) : undefined;
     if (!a || !o || (a !== u && o !== u)) return false;
     return TB.cardinal.some(([dx, dy]) => a.x + dx === o.x && a.y + dy === o.y);
   }
   if (t.who ? u.trainerCopy || !(u.key === t.who || u.name === t.who) : u.mode !== 7) return false;
+  if (t.area) {
+    const [x1, y1, x2, y2] = t.area;
+    return u.x >= x1 && u.x <= x2 && u.y >= y1 && u.y <= y2;
+  }
   const [tx, ty] = t.pos ?? [-1, -1];
   return Math.max(Math.abs(u.x - tx), Math.abs(u.y - ty)) <= (t.radius ?? 0);
 }

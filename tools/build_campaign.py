@@ -408,6 +408,57 @@ def convert_battle(bid: str, b: dict, officers: dict, persons: dict) -> dict:
     return out
 
 
+def restore_guan_yu_events(battles: dict, scenes: dict, persons: dict) -> None:
+    """参考包因缺少武将模板省略了神秘武将，按原始记录补回人物、条件登场与单挑。"""
+    from build_stages import officer_of
+    source = json.loads((ROOT / "original/extract/text/snr4.json").read_text(encoding="utf-8"))["scenes"][0]
+    records = source["blocks"][5]["records"]
+    ids = officer_of()
+    who = lambda pid: ids.get(pid, f"person_{pid}")
+    dialogues = {d["offset"]: d["lines"] for d in source["dialogues"]}
+
+    def steps(code: list[dict]) -> list[dict]:
+        out, duel = [], None
+        for op in code:
+            args = {a["name"]: a["value"] for a in op.get("args", [])}
+            if op["mnemonic"] == "dialogue":
+                out += [{"t": "say", "who": who(line["speaker"]), "text": line["text"].strip()}
+                        for line in dialogues[args["text"]]]
+            elif op["mnemonic"] == "caption":
+                out.append({"t": "text", "text": op["resolved"]["text"].strip()})
+            elif op["mnemonic"] == "duel":
+                duel = {"t": "duel", "a": who(args["first"]), "b": who(args["second"]), "acts": []}
+                out.append(duel)
+            elif op["mnemonic"] == "duel_action" and duel is not None:
+                duel["acts"].append({"side": "left" if who(args["person"]) == duel["a"] else "right",
+                                     "act": {0: "strike", 3: "fall"}[args["action"]]})
+        return out + [{"t": "hide"}]
+
+    setup = next(u for r in source["blocks"][4]["records"] for c in r["code"]
+                 if c["mnemonic"] == "battle_setup" for u in c["units"] if u["person"] == 372)
+    group = "original_6_savior"
+    _, units = convert_units({"units": [{"side": "ally", "officer": "person_372", "pos": [setup["x"], setup["y"]],
+                                         "ai": "target", "ai_target": "cao_ren", "group": group}]}, {}, persons)
+    battle = battles["c4_s0_b5"]
+    battle["groups"].update(units)
+    entry = next(i for i, c in enumerate(records[6]["code"])
+                 if c["mnemonic"] == "join_battle" and c["args"][0]["value"] == 372)
+    scenes["orig_c4_s0_b5_savior"] = steps(records[6]["code"][entry + 1:])
+    scenes["orig_c4_s0_b5_11"] = steps(records[11]["code"])
+    event = next(e for e in battle["events"] if any(a.get("scene") == "orig_c4_s0_b5_6" for a in e["actions"]))
+    alive = [{"flag": "orig_f58", "cmp": ">", "value": 0}]
+    event["actions"].append({"op": "when", "when": alive, "actions": [
+        {"op": "spawn", "group": group}, {"op": "drama", "scene": "orig_c4_s0_b5_savior"},
+        {"op": "ai", "target": "person_372", "mode": 1, "goal": None, "prefer": "cao_ren"},
+    ]})
+    battle["events"].append({"once": True, "trigger": {"type": "adjacent", "a": "person_372", "b": "cao_ren"},
+                             "actions": [{"op": "drama", "scene": "orig_c4_s0_b5_11"}, {"op": "retreat", "target": "cao_ren"}]})
+    # 宛Ⅱ的归来事件同样受原版 f58 控制，阵亡路线不能让关羽凭空出现。
+    reunion = next(e for e in battles["c4_s0_b11"]["events"]
+                   if any(a.get("op") == "spawn" and a["group"] == "original_9" for a in e["actions"]))
+    reunion["actions"] = [{"op": "when", "when": alive, "actions": reunion["actions"]}]
+
+
 # ---------------------------------------------------------------- 流程 ----
 _OCC: dict[str, int] = {}
 
@@ -748,7 +799,7 @@ def main() -> None:
         }
 
     # 序章直接消费原始record编译的时间线；先生成舞台数据，避免依赖陈旧JSON。
-    from build_stages import main as build_stages, attach_stage_maps
+    from build_stages import main as build_stages, attach_stage_maps, load_scenarios
     stages, scenes, restored = build_stages()
     for sid, info in stages.items():
         if "timeline" in info:
@@ -799,11 +850,33 @@ def main() -> None:
     scenes["c0_s0_b5_before"] = []
     battle_files = sorted((PACK / "battles").glob("*.toml"))
     battles: dict[str, dict] = {}
+    sources = load_scenarios()
     for f in battle_files:
-        b = tomllib.loads(f.read_text(encoding="utf-8"))
+        text = f.read_text(encoding="utf-8")
+        b = tomllib.loads(text)
         if b["id"] == "p1_sishui":       # 参考包的序章演示战，不在正篇流程里
             continue
+        # 原始 set_allegiance(..., 0) 已归我军，参考包却把固定出场者标成友军。
+        player = {"c2_s0_b8": {"zhao_yun"}, "c3_s4_b4": {"liu_shan", "guan_xing", "zhang_bao"}}.get(b["id"], set())
+        for u in b["units"]:
+            if u.get("officer") in player:
+                u["side"] = "player"
         battles[b["id"]] = convert_battle(b["id"], b, officers, persons)
+        chapter, scene, block = map(int, re.search(r"SNR(\d+)D.R3 scene (\d+) block (\d+)", text.splitlines()[0]).groups())
+        original = next(b for b in sources[chapter]["scenes"][scene]["blocks"] if b["index"] == block)
+        for event in battles[b["id"]]["events"]:
+            trigger = event["trigger"]
+            if trigger["type"] != "reach":
+                continue
+            # 参考包把 unit_in_area 压成左上角一个格子，恢复原版的完整矩形。
+            matched = [r["trigger"] for r in original["records"]
+                       if r["trigger"]["kind_name"] in ("unit_in_area", "unit_at_cell")
+                       and r["trigger"]["args"][2:4] == trigger["pos"][::-1]]
+            areas = {(t["args"][3], t["args"][2], t["args"][5], t["args"][4])
+                     for t in matched if t["kind_name"] == "unit_in_area"}
+            if areas:
+                assert len(areas) == 1 and all(t["kind_name"] == "unit_in_area" for t in matched), b["id"]
+                trigger["area"] = list(areas.pop())
 
     # 原始首战setup的条件参战字段，不能把两名友军无条件加入。
     source = json.loads((ROOT / "original/extract/text/snr0.json").read_text(encoding="utf-8"))
@@ -813,6 +886,7 @@ def main() -> None:
     for u in battles["c0_s0_b5"]["units"]:
         if u["key"] in required:
             u["requiresFlag"] = required[u["key"]]
+    restore_guan_yu_events(battles, scenes, persons)
     maps = load_maps()
     steps, start = convert_campaign(scenes, battles)
 

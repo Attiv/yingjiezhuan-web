@@ -4,7 +4,7 @@ import './pwa';
 import { playSfx, preloadSfx, sfxDiagnostics, sfxEnabled, sfxLog, toggleSfx, unlockSfx } from './audio';
 import { sfxOf } from './sfx-map';
 import { DEMO, DEMO_ACTOR, DEMO_LEVELS, drawDemoActor } from './data/demo';
-import { SCRIPT, TITLE, battleGuide, defaultDeploy, faceOf, hasLevel, itemId, level, nameOf, officers, scene as gameScene } from './data/game';
+import { SCRIPT, TITLE, battleGuide, defaultDeploy, faceOf, hasLevel, itemId, level, nameOf, officers, restoreBattleControl, scene as gameScene } from './data/game';
 import { ITEM_SPEC, PROMOTE, classUse, isEquipment, itemEffect, priceOf, specOf } from './data/items';
 import { chapterTitle, marchMap } from './data/march';
 import { strategyName, strategySpec } from './data/strategies';
@@ -264,6 +264,10 @@ async function banner(text: string) {
 }
 
 const name = (slot: number) => bySlot(b, slot)?.name ?? '';
+const spawnTitle = (ev: Extract<Ev, { t: 'spawn' }>) => {
+  const unit = bySlot(b, ev.slots[0]);
+  return unit ? ['我軍增援', '友軍增援', '敵軍增援'][sideOf(unit)] : '援軍';
+};
 
 function describe(ev: Ev): string {
   switch (ev.t) {
@@ -282,7 +286,7 @@ function describe(ev: Ev): string {
     case 'hp': return `${name(ev.slot)}兵力 ${ev.delta}`;
     case 'confuse': return ev.on ? `${name(ev.slot)}陷入混乱！` : `${name(ev.slot)}恢复了秩序。`;
     case 'retreat': return `${name(ev.slot)}撤退。`;
-    case 'spawn': return '敌军增援赶到！';
+    case 'spawn': return `${spawnTitle(ev)}赶到！`;
     case 'objective': return `胜利条件：${ev.text}`;
     case 'gain': return `${name(ev.slot)}${ev.text}`;
     case 'give': return `${name(ev.a)}把「${itemName(ev.item)}」交给${name(ev.d)}。`;
@@ -303,7 +307,7 @@ async function present(evs: Ev[]) {
     if (ev.t === 'round' || ev.t === 'stage') renderTurn();
     if (ev.t === 'drama') await playScene(ev.scene);
     else if (ev.t === 'talk') await talk(ev.who, ev.text);
-    else if (ev.t === 'spawn') await banner('敵軍增援');
+    else if (ev.t === 'spawn') await banner(spawnTitle(ev));
     else if (ev.t === 'hit' && scene.speed) await clash(ev);
     else await scene.play(ev);
   }
@@ -2394,7 +2398,10 @@ function begin(d: Battle | null, slots?: Record<string, [number, number]>) {
   $('log').replaceChildren();
   let evs: Ev[] = [];
   const step = currentStep(CAMPAIGN, story) as Extract<Shown, { t: 'battle' }> | null;
-  if (d) b = d;
+  if (d) {
+    b = d;
+    restoreBattleControl(b);
+  }
   else {
     if (!step) throw new Error('流程没有停在战斗上');
     const lv = lvOf(step.level)!;

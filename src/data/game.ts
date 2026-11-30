@@ -1,5 +1,6 @@
 import { registerLevel, setItemTable, setTerrainTable, type BattleEvent, type Deploy, type Level, type UnitInit } from '../rules/turn';
 import type { Script, Step } from '../story';
+import type { Battle } from '../rules/types';
 import raw from './game.json';
 
 /** game.json 的结构：生成脚本的输出，字段按下面的接口读，多出来的键不用管。 */
@@ -9,7 +10,7 @@ interface BUnitData {
   goal: [number, number] | null; target: string | null; commander: boolean; items: number[];
 }
 interface BattleEventData {
-  trigger: { type: string; turn?: number; side?: string; a?: string; b?: string; who?: string | null; pos?: [number, number]; radius?: number; target?: string };
+  trigger: { type: string; turn?: number; side?: string; a?: string; b?: string; who?: string | null; pos?: [number, number]; radius?: number; area?: [number, number, number, number]; target?: string };
   actions: BattleActionData[];
 }
 interface BattleActionData { op: string; scene?: string; actions?: BattleActionData[] }
@@ -58,7 +59,7 @@ const TEMPLATE: Record<string, UnitInit> = Object.fromEntries(
 function init(u: BUnit, slot: number, group?: string): UnitInit {
   return {
     slot, key: u.key, name: u.name, face: u.face, cls: u.cls, level: u.level,
-    lead: u.lead, str: u.str, int: u.int, x: u.x, y: u.y, mode: u.mode,
+    lead: u.lead, str: u.str, int: u.int, x: u.x, y: u.y, mode: u.side === 'player' ? 7 : u.mode,
     goal: u.goal ?? undefined, items: u.items,
     commander: u.commander, group, off: !!group, requiresFlag: u.requiresFlag,
   };
@@ -73,7 +74,7 @@ export function level(id: string): Level | undefined {
   if (!b) return undefined;
   const map = G.maps[b.map];
   if (!map) throw new Error(`战斗「${id}」的地图 ${b.map} 没有地形数据`);
-  const ally = b.units.filter((u) => u.side === 'ally');
+  const ally = b.units.filter((u) => u.side === 'ally' || u.side === 'player');
   const enemy = b.units.filter((u) => u.side === 'enemy');
   const units: UnitInit[] = [];
   // 友军占 0–14 的高位，出征的我军占 0 起的低位；两拨增援夹在中间，互不撞槽
@@ -84,7 +85,6 @@ export function level(id: string): Level | undefined {
   for (const [group, list] of Object.entries(b.groups)) {
     for (const u of list) {
       const it = init(u, u.side === 'enemy' ? nextEnemy++ : nextFriend++, group);
-      if (u.side === 'player') it.mode = 7;
       units.push(it);
     }
   }
@@ -104,6 +104,14 @@ export function level(id: string): Level | undefined {
   };
   registerLevel(lv);
   return (built[id] = lv);
+}
+
+/** 旧档可能把固定出场或增援的我军误存成自动行动，只恢复这些部队的控制权。 */
+export function restoreBattleControl(b: Battle): void {
+  const units = level(b.level)?.units ?? [];
+  for (const u of b.units) {
+    if (!u.trainerCopy && units.some((t) => t.slot === u.slot && t.key === u.key && t.mode === 7)) u.mode = 7;
+  }
 }
 
 /** 剧本里出现的战斗都登记上（标题画面背后、存档校验要用）。 */
@@ -140,6 +148,10 @@ const displayTrigger = (trigger: BattleEventData['trigger']): string => {
     case 'adjacent':
       return `${nameOf(trigger.a ?? '我军武将')}与${nameOf(trigger.b ?? '敌将')}相邻时`;
     case 'reach': {
+      if (trigger.area) {
+        const [x1, y1, x2, y2] = trigger.area;
+        return `${trigger.who ? nameOf(trigger.who) : '我方部队'}进入区域（${x1}，${y1}）至（${x2}，${y2}）时`;
+      }
       const [x, y] = trigger.pos ?? [0, 0];
       return `${trigger.who ? nameOf(trigger.who) : '我方部队'}到达坐标（${x}，${y}）时`;
     }

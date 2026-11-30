@@ -45,6 +45,6 @@ describe('原版 HEXZCHR 战场形象全量映射', () => {
         count++;
       }
     }
-    expect(count).toBe(1499);
+    expect(count).toBe(1500);
   });
 });

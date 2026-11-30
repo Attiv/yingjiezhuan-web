@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { SCRIPT, defaultDeploy, hasLevel, itemId, level, officers, scene, speakerFaces } from '../src/data/game';
+import { SCRIPT, defaultDeploy, hasLevel, itemId, level, officers, restoreBattleControl, scene, speakerFaces } from '../src/data/game';
 import { StageScript, stageOf } from '../src/stage';
 import { MARCH_CHAPTERS, MARCH_MAPS, chapterOfName, chapterTitle, marchMap } from '../src/data/march';
 import type { Battle, Roster } from '../src/rules/types';
-import { aiStep, doWait, endPhase, newBattle } from '../src/rules/turn';
+import { aiStep, canCommand, doWait, endPhase, harvest, newBattle } from '../src/rules/turn';
 import { checkScript, currentStep, nextStep, restoreStoryPosition, startStory, testFlag, type Shown, type StoryApi, type Step } from '../src/story';
 
 /**
@@ -501,7 +501,8 @@ describe('整部剧本的数据', () => {
       const deploy = [...lv.deploy!.required, ...Object.keys(roster)].filter((k) => lv.candidates![k]).slice(0, lv.deploy!.max);
       expect(deploy.length, `${id} 出征名单`).toBeGreaterThan(0);
       const { b } = newBattle(lv, n + 1, roster, { deploy });
-      expect(b.units.filter((u) => u.on && !u.group && u.mode === 7).length, `${id} 出征人数`).toBe(deploy.length);
+      const fixed = lv.units.filter((u) => !u.off && u.mode === 7).length;
+      expect(b.units.filter((u) => u.on && !u.group && u.mode === 7).length, `${id} 出征人数`).toBe(deploy.length + fixed);
       expect(b.terrain.length).toBe(b.w * b.h);
       const cells = b.units.filter((u) => u.on && !u.group).map((u) => u.y * b.w + u.x);
       expect(new Set(cells).size, `${id} 有部队重叠`).toBe(cells.length);
@@ -522,6 +523,114 @@ describe('整部剧本的数据', () => {
 });
 
 describe('战场事件', () => {
+  it('70关旧档恢复固定我军控制权时保留其他战况，真正的友军不变', () => {
+    const ids = SCRIPT.steps.filter((s) => s.t === 'battle').map((s) => s.level);
+    for (const id of ids) {
+      const lv = level(id)!;
+      const { b } = newBattle(lv, 17, {}, { deploy: defaultDeploy(id, ['liu_bei', 'guan_yu', 'zhang_fei']) });
+      const expected = JSON.parse(JSON.stringify(b));
+      for (const unit of b.units) {
+        if (lv.units.some((t) => t.slot === unit.slot && t.key === unit.key && t.mode === 7)) unit.mode = 1;
+      }
+      restoreBattleControl(b);
+      expect(b, id).toEqual(expected);
+    }
+  });
+
+  it('西陵的刘禅、关兴、张苞自动出场后可直接指挥', () => {
+    const { b } = newBattle(level('c3_s4_b4')!, 1, {}, { deploy: ['liu_bei'] });
+    for (const key of ['liu_shan', 'guan_xing', 'zhang_bao']) {
+      const unit = b.units.find((u) => u.key === key)!;
+      expect(canCommand(b, unit), key).toBe(true);
+    }
+  });
+
+  it('雒城第二回合赵云等四人增援的AI指令不夺走玩家控制权', () => {
+    const { b } = newBattle(level('c3_s2_b10')!, 1, {}, { deploy: ['liu_bei'] });
+    endPhase(b);
+    b.queue = [];
+    aiStep(b);
+    b.queue = [];
+    const evs = aiStep(b);
+    expect(b.round).toBe(2);
+    expect(evs.some((e) => e.t === 'spawn')).toBe(true);
+    for (const key of ['zhao_yun', 'zhuge_liang', 'yi_ji', 'jian_yong']) {
+      const unit = b.units.find((u) => u.key === key)!;
+      expect(canCommand(b, unit), key).toBe(true);
+    }
+  });
+
+  it('襄阳神秘武将按原版存活标志登场，相邻曹仁后播放单挑并击退曹仁', () => {
+    for (const alive of [0, 1]) {
+      const { b } = newBattle(level('c4_s0_b5')!, 1, {}, { deploy: ['liu_bei'], flags: { orig_f58: alive } });
+      const liu = b.units.find((u) => u.key === 'liu_bei')!;
+      liu.x = 9;
+      liu.y = 10;
+      doWait(b, liu.slot);
+      const savior = b.units.find((u) => u.key === 'person_372');
+      expect(!!savior?.on, `orig_f58=${alive}`).toBe(!!alive);
+      if (!alive) continue;
+      const boss = b.units.find((u) => u.key === 'cao_ren')!;
+      savior!.x = boss.x - 1;
+      savior!.y = boss.y;
+      savior!.mp = 0;
+      b.stage = 'ally';
+      b.queue = [savior!.slot];
+      const evs = aiStep(b);
+      const dramas = evs.filter((e) => e.t === 'drama');
+      expect(dramas.some((e) => scene(e.scene).some((s) => s.t === 'duel' && s.a === 'person_372' && s.b === 'cao_ren'))).toBe(true);
+      expect(boss.on).toBe(false);
+    }
+  });
+
+  it('宛Ⅱ在区域内部触发关羽归来，只允许原版的存活路线', () => {
+    for (const alive of [0, 1]) {
+      const { b } = newBattle(level('c4_s0_b11')!, 1, {}, { deploy: ['liu_bei'], flags: { orig_f58: alive } });
+      const liu = b.units.find((u) => u.key === 'liu_bei')!;
+      liu.x = 11;
+      liu.y = 4;
+      doWait(b, liu.slot);
+      expect(b.units.find((u) => u.key === 'guan_yu')!.on).toBe(!!alive);
+      expect(b.stage).toBe(alive ? 'won' : 'player');
+    }
+  });
+
+  it('博望坡夏侯惇进入区域内部后刘封、关平增援，不必站在区域角落', () => {
+    const { b } = newBattle(level('c2_s3_b2')!, 1, { liu_bei: { level: 99, exp: 0, items: [] } }, { deploy: ['liu_bei'] });
+    const liu = b.units.find((u) => u.key === 'liu_bei')!;
+    const xiahou = b.units.find((u) => u.key === 'xiahou_dun')!;
+    liu.x = 20;
+    liu.y = 9;
+    xiahou.x = 19;
+    xiahou.y = 9;
+    xiahou.mp = 0;
+    xiahou.mode = 2;
+    b.stage = 'enemy';
+    b.queue = [xiahou.slot];
+    aiStep(b);
+    for (const key of ['liu_feng', 'guan_ping']) expect(b.units.find((u) => u.key === key)).toMatchObject({ on: true, mode: 7 });
+  });
+
+  it('兖州赵云自动出场即可指挥，保留战前成长，相邻不提前播放战后重逢', () => {
+    const deploy = defaultDeploy('c2_s0_b8', ['liu_bei', 'zhao_yun']);
+    expect(deploy).toEqual(['liu_bei']);
+    const roster = { zhao_yun: { level: 24, cls: 7, exp: 37, items: [7] } };
+    const { b } = newBattle(level('c2_s0_b8')!, 1, roster, { deploy });
+    const liu = b.units.find((u) => u.key === 'liu_bei')!;
+    const zhao = b.units.find((u) => u.key === 'zhao_yun')!;
+    expect(b.units.filter((u) => u.key === 'zhao_yun')).toHaveLength(1);
+    expect(canCommand(b, zhao), '赵云应在第一回合直接可控').toBe(true);
+    expect(zhao).toMatchObject({ x: 29, y: 7, level: 24, cls: 7, exp: 37, items: [7] });
+    liu.x = zhao.x - 1;
+    liu.y = zhao.y;
+    expect(doWait(b, liu.slot).some((e) => e.t === 'drama')).toBe(false);
+    expect(canCommand(b, zhao)).toBe(true);
+    doWait(b, zhao.slot);
+    expect(zhao.acted).toBe(true);
+    expect(harvest(b).zhao_yun).toMatchObject(roster.zhao_yun);
+    expect(scene('c2_s0_b8_outro')).toContainEqual({ t: 'say', who: 'zhao_yun', text: '劉皇叔，久違了．' });
+  });
+
   it('未登场的增援主将不算已被击败', () => {
     for (const id of ['c1_s4_b15', 'c3_s0_b2']) {
       const { b, evs } = newBattle(level(id)!, 1, {}, {
