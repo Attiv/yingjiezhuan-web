@@ -287,7 +287,7 @@ def make_cutin(ex: Path) -> dict:
                 "idle": {"frames": list(range(0, 60)), "fps": 30},
                 "attack": {"frames": list(range(60, 120)), "fps": 60, "impact": impact_out},
                 "hurt": {"frames": list(range(120, 150)), "fps": 30},
-                "walk": {"frames": list(range(150, len(frames))), "fps": (len(frames) - 150) * 2.5},  # 一轮跑步帧正好铺满 400ms 进身
+                "walk": {"frames": list(range(150, len(frames))), "fps": (len(frames) - 150) * 60 / max(1, impact_out)},  # 守方跑姿同步到攻方命中帧
             },
         }
         if slug == "catapult":

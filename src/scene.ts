@@ -447,7 +447,7 @@ export class BattleScene extends Phaser.Scene {
   /** 这两支部队交手时有没有特写可播。 */
   hasCutin = (a: Unit, d: Unit) => [a, d].every((u) => this.ready.has(this.actorOf(u)!));
 
-  /** 战斗特写：近战双方走到碰面再出手，远程保持距离；命中帧同步伤害与受击。 */
+  /** 战斗特写：近战攻击方走近后出手，远程保持距离；命中帧同步伤害与受击。 */
   private async cutin(a: Unit, d: Unit, defenderHp: number, onImpact?: () => void) {
     const h = 160 * RES, top = (this.viewH - h) / 2;
     const box = this.add.container(0, top + 14 * RES).setDepth(20).setAlpha(0);
@@ -483,21 +483,20 @@ export class BattleScene extends Phaser.Scene {
     await this.wait(ranged ? 260 : 80);
     // 行进与挥刀时脚下固定，避免呼吸补间让整队上下漂浮。
     for (const act of [att, def]) { act.breath.stop(); act.s.y = act.baseY; }
+    let startX: number | undefined;
     if (!ranged) {
       const gap = Math.min(52 * RES, this.viewW * 0.22);
-      att.home = (this.viewW - gap) / 2;
-      def.home = (this.viewW + gap) / 2;
-      for (const act of [att, def]) act.sprites.forEach((s) => s.play(`${act.key}:${act.ac.anims.walk ? 'walk' : 'idle'}`));
-      await Promise.all([att, def].map((act) => this.tween({ targets: act.s, x: act.home, duration: 400, ease: 'Linear' })));
-      for (const act of [att, def]) act.sprites.forEach((s) => s.play(`${act.key}:idle`));
-      await this.wait(60);
+      startX = att.s.x;
+      att.home = def.s.x - gap;
     }
     await new Promise<void>((done) => {
-      const at = att.ac.anims.attack.impact ?? att.ac.anims.attack.frames.length - 1;
+      const animation = att.ac.anims.attack;
+      const at = animation.impact ?? animation.frames.length - 1;
       let hit = false;
       const impact = () => {
         if (hit) return;
         hit = true;
+        if (startX !== undefined) att.s.x = att.home;
         onImpact?.();
         // 命中这一下给一点原版式的反馈：轻晃、闪白、守方被震退，再接后仰帧。
         this.cameras.main.shake(90 * Math.max(this.speed, 0.35), 0.0025);
@@ -506,17 +505,28 @@ export class BattleScene extends Phaser.Scene {
         void this.tween({ targets: def.s, x: def.home + 9 * RES, duration: 110, yoyo: true, ease: 'Quad.easeOut' });
         def.sprites.forEach((s) => s.play(`${def.key}:hurt`).chain(`${def.key}:idle`));
       };
-      att.sprites[0].on('animationupdate', (_an: unknown, frame: Phaser.Animations.AnimationFrame) => frame.index - 1 >= at && impact());
-      att.sprites[0].once('animationcomplete', () => (impact(), att.sprites.forEach((s) => s.play(`${att.key}:idle`)), done()));
+      const advance = (_an: unknown, frame: Phaser.Animations.AnimationFrame) => {
+        const index = frame.index - 1;
+        if (startX !== undefined) {
+          const progress = Phaser.Math.Clamp(index / Math.max(at, 1), 0, 1);
+          att.s.x = startX + (att.home - startX) * progress;
+        }
+        if (index >= at) impact();
+      };
+      const finish = () => {
+        impact();
+        att.sprites[0].off('animationupdate', advance);
+        att.sprites.forEach((s) => s.play(`${att.key}:idle`));
+        box.destroy();
+        done();
+      };
+      att.sprites[0].on('animationupdate', advance);
+      att.sprites[0].once('animationcomplete', finish);
       att.sprites.forEach((s) => s.play(`${att.key}:attack`));
       if (at <= 0) impact();
     });
-    // 收招后回到待机，再连横幅一起淡出收起。
-    await this.wait(520);
-    await this.tween({ targets: box, alpha: 0, y: top - 10 * RES, duration: 190, ease: 'Cubic.easeIn' });
     att.breath.stop();
     def.breath.stop();
-    box.destroy();
   }
 
   private tk(slot: number) {

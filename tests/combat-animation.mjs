@@ -55,14 +55,6 @@ export async function verifyCombatAnimation(page) {
         const [a, d] = counter ? [15, 0] : [0, 15];
         Object.assign(b.units.find(u => u.slot === a), { cls, hp: 2400 });
         Object.assign(b.units.find(u => u.slot === d), { cls: defenderCls, hp: 2400 });
-        if (cls < 3 || cls > 5) {
-          const approachFrames = [a, d].map(slot => {
-            const unit = b.units.find(u => u.slot === slot);
-            return { cls: unit.cls, count: scene.actorOf(unit)?.anims.walk?.frames.length ?? 0 };
-          });
-          if (approachFrames.some(({ cls, count }) => count < (cls === 5 ? 2 : 3)))
-            throw new Error(`${label}进身必须使用命中前的跑步动作帧，不能复用待机姿势`);
-        }
         await scene.setBattle(b);
         const samples = [];
         const sample = () => {
@@ -71,7 +63,11 @@ export async function verifyCombatAnimation(page) {
             x: group.x, width: group.list[0].displayWidth, frame: Number(group.list[0].frame.name), anim: group.list[0].anims.currentAnim?.key,
           }));
         };
-        const record = () => { const state = sample(); if (state) samples.push(state); };
+        const record = () => {
+          const state = sample();
+          if (!state) return;
+          samples.push(state);
+        };
         let impacts = 0, atImpact, closedAtEnd = false;
         scene.events.on('postupdate', record);
         try {
@@ -82,22 +78,22 @@ export async function verifyCombatAnimation(page) {
         } finally { scene.events.off('postupdate', record); }
         if (impacts !== 1 || !closedAtEnd) throw new Error(`${label}必须命中一次并在动画结束时清理特写`);
         const initialGap = samples[0][1].x - samples[0][0].x;
-        const attack = samples.find(state => state[0].anim?.endsWith(':attack'));
-        const approach = samples.filter(state => state.every(s => s.anim?.endsWith(':walk')));
-        if (!attack) throw new Error(`${label}没有出手动画`);
-        const attackGap = attack[1].x - attack[0].x;
+        const attackIndex = samples.findIndex(state => state[0].anim?.endsWith(':attack'));
+        const attacks = samples.filter(state => state[0].anim?.endsWith(':attack'));
+        if (attackIndex < 0) throw new Error(`${label}没有出手动画`);
         if (cls < 3 || cls > 5) {
-          if (attackGap >= initialGap * 0.7 || attackGap >= Math.min(...attack.map(s => s.width)))
-            throw new Error(`${label}必须先走到近身距离再出手`);
-          if (approach.length < 2 || approach.some((state, i) => i > 0 && state[0].x === approach[i - 1][0].x)
-            || new Set(approach.map(state => state[0].frame)).size < 2)
-            throw new Error(`${label}必须边移动边切换原版跑步姿势`);
-          if (Math.abs(atImpact[1].x - atImpact[0].x - attackGap) > 1)
-            throw new Error(`${label}必须在碰面位置命中，不能跳回列阵位`);
-        } else if (Math.abs(attackGap - initialGap) > 1 || samples.some(state => state.some(s => s.anim?.endsWith(':walk')))) {
+          const attackerStartX = samples[0][0].x, defenderStartX = samples[0][1].x;
+          if (!attacks.some(state => state[0].x > attackerStartX + 1))
+            throw new Error(`${label}近战攻击方必须向前移动`);
+          if (samples.some(state => state[1].x < defenderStartX - 1))
+            throw new Error(`${label}受击方不能向前移动`);
+          const hitGap = atImpact[1].x - atImpact[0].x;
+          if (hitGap >= Math.min(...attacks[0].map(s => s.width)))
+            throw new Error(`${label}必须在碰面位置命中`);
+        } else if (Math.abs(atImpact[1].x - atImpact[0].x - initialGap) > 1 || samples.some(state => state.some(s => s.anim?.endsWith(':walk')))) {
           throw new Error(`${label}应保持射击距离`);
         }
-        checks.push(`${label}：${cls >= 3 && cls <= 5 ? '保持距离射击' : '行进碰面后交锋'}，命中与清理正常`);
+        checks.push(`${label}：${cls >= 3 && cls <= 5 ? '保持距离射击' : '攻击方进身交锋'}，命中与清理正常`);
       }
       scene.setAnimSpeed(0);
       let impacts = 0;
