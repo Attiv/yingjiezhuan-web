@@ -13,7 +13,7 @@
         "sheet": "cutin/sword.png",
         "frameWidth": 80,
         "frameHeight": 80,
-        "frames": 152,
+        "frames": 154,
         "anims": {
           "idle": {
             "frames": [
@@ -184,9 +184,11 @@
           "walk": {
             "frames": [
               150,
-              151
+              151,
+              152,
+              153
             ],
-            "fps": 8
+            "fps": 10.0
           }
         }
       },
@@ -194,187 +196,7 @@
         "sheet": "cutin/spear.png",
         "frameWidth": 80,
         "frameHeight": 80,
-        "frames": 151,
-        "anims": {
-          "idle": {
-            "frames": [
-              0,
-              1,
-              2,
-              3,
-              4,
-              5,
-              6,
-              7,
-              8,
-              9,
-              10,
-              11,
-              12,
-              13,
-              14,
-              15,
-              16,
-              17,
-              18,
-              19,
-              20,
-              21,
-              22,
-              23,
-              24,
-              25,
-              26,
-              27,
-              28,
-              29,
-              30,
-              31,
-              32,
-              33,
-              34,
-              35,
-              36,
-              37,
-              38,
-              39,
-              40,
-              41,
-              42,
-              43,
-              44,
-              45,
-              46,
-              47,
-              48,
-              49,
-              50,
-              51,
-              52,
-              53,
-              54,
-              55,
-              56,
-              57,
-              58,
-              59
-            ],
-            "fps": 30
-          },
-          "attack": {
-            "frames": [
-              60,
-              61,
-              62,
-              63,
-              64,
-              65,
-              66,
-              67,
-              68,
-              69,
-              70,
-              71,
-              72,
-              73,
-              74,
-              75,
-              76,
-              77,
-              78,
-              79,
-              80,
-              81,
-              82,
-              83,
-              84,
-              85,
-              86,
-              87,
-              88,
-              89,
-              90,
-              91,
-              92,
-              93,
-              94,
-              95,
-              96,
-              97,
-              98,
-              99,
-              100,
-              101,
-              102,
-              103,
-              104,
-              105,
-              106,
-              107,
-              108,
-              109,
-              110,
-              111,
-              112,
-              113,
-              114,
-              115,
-              116,
-              117,
-              118,
-              119
-            ],
-            "fps": 60,
-            "impact": 40
-          },
-          "hurt": {
-            "frames": [
-              120,
-              121,
-              122,
-              123,
-              124,
-              125,
-              126,
-              127,
-              128,
-              129,
-              130,
-              131,
-              132,
-              133,
-              134,
-              135,
-              136,
-              137,
-              138,
-              139,
-              140,
-              141,
-              142,
-              143,
-              144,
-              145,
-              146,
-              147,
-              148,
-              149
-            ],
-            "fps": 30
-          },
-          "walk": {
-            "frames": [
-              150
-            ],
-            "fps": 8
-          }
-        }
-      },
-      "cls2": {
-        "sheet": "cutin/chariot.png",
-        "frameWidth": 80,
-        "frameHeight": 80,
-        "frames": 152,
+        "frames": 154,
         "anims": {
           "idle": {
             "frames": [
@@ -545,9 +367,194 @@
           "walk": {
             "frames": [
               150,
-              151
+              151,
+              152,
+              153
             ],
-            "fps": 8
+            "fps": 10.0
+          }
+        }
+      },
+      "cls2": {
+        "sheet": "cutin/chariot.png",
+        "frameWidth": 80,
+        "frameHeight": 80,
+        "frames": 154,
+        "anims": {
+          "idle": {
+            "frames": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35,
+              36,
+              37,
+              38,
+              39,
+              40,
+              41,
+              42,
+              43,
+              44,
+              45,
+              46,
+              47,
+              48,
+              49,
+              50,
+              51,
+              52,
+              53,
+              54,
+              55,
+              56,
+              57,
+              58,
+              59
+            ],
+            "fps": 30
+          },
+          "attack": {
+            "frames": [
+              60,
+              61,
+              62,
+              63,
+              64,
+              65,
+              66,
+              67,
+              68,
+              69,
+              70,
+              71,
+              72,
+              73,
+              74,
+              75,
+              76,
+              77,
+              78,
+              79,
+              80,
+              81,
+              82,
+              83,
+              84,
+              85,
+              86,
+              87,
+              88,
+              89,
+              90,
+              91,
+              92,
+              93,
+              94,
+              95,
+              96,
+              97,
+              98,
+              99,
+              100,
+              101,
+              102,
+              103,
+              104,
+              105,
+              106,
+              107,
+              108,
+              109,
+              110,
+              111,
+              112,
+              113,
+              114,
+              115,
+              116,
+              117,
+              118,
+              119
+            ],
+            "fps": 60,
+            "impact": 40
+          },
+          "hurt": {
+            "frames": [
+              120,
+              121,
+              122,
+              123,
+              124,
+              125,
+              126,
+              127,
+              128,
+              129,
+              130,
+              131,
+              132,
+              133,
+              134,
+              135,
+              136,
+              137,
+              138,
+              139,
+              140,
+              141,
+              142,
+              143,
+              144,
+              145,
+              146,
+              147,
+              148,
+              149
+            ],
+            "fps": 30
+          },
+          "walk": {
+            "frames": [
+              150,
+              151,
+              152,
+              153
+            ],
+            "fps": 10.0
           }
         }
       },
@@ -555,7 +562,7 @@
         "sheet": "cutin/archer.png",
         "frameWidth": 80,
         "frameHeight": 80,
-        "frames": 151,
+        "frames": 153,
         "anims": {
           "idle": {
             "frames": [
@@ -725,9 +732,11 @@
           },
           "walk": {
             "frames": [
-              150
+              150,
+              151,
+              152
             ],
-            "fps": 8
+            "fps": 7.5
           }
         }
       },
@@ -735,7 +744,7 @@
         "sheet": "cutin/crossbow.png",
         "frameWidth": 80,
         "frameHeight": 80,
-        "frames": 151,
+        "frames": 153,
         "anims": {
           "idle": {
             "frames": [
@@ -905,9 +914,11 @@
           },
           "walk": {
             "frames": [
-              150
+              150,
+              151,
+              152
             ],
-            "fps": 8
+            "fps": 7.5
           }
         }
       },
@@ -915,7 +926,7 @@
         "sheet": "cutin/catapult.png",
         "frameWidth": 112,
         "frameHeight": 80,
-        "frames": 151,
+        "frames": 152,
         "anims": {
           "idle": {
             "frames": [
@@ -1085,9 +1096,10 @@
           },
           "walk": {
             "frames": [
-              150
+              150,
+              151
             ],
-            "fps": 8
+            "fps": 5.0
           }
         },
         "scale": 4
@@ -1096,7 +1108,7 @@
         "sheet": "cutin/light-cavalry.png",
         "frameWidth": 80,
         "frameHeight": 80,
-        "frames": 152,
+        "frames": 156,
         "anims": {
           "idle": {
             "frames": [
@@ -1267,9 +1279,13 @@
           "walk": {
             "frames": [
               150,
-              151
+              151,
+              152,
+              153,
+              154,
+              155
             ],
-            "fps": 8
+            "fps": 15.0
           }
         }
       },
@@ -1277,7 +1293,7 @@
         "sheet": "cutin/heavy-cavalry.png",
         "frameWidth": 80,
         "frameHeight": 80,
-        "frames": 152,
+        "frames": 156,
         "anims": {
           "idle": {
             "frames": [
@@ -1448,9 +1464,13 @@
           "walk": {
             "frames": [
               150,
-              151
+              151,
+              152,
+              153,
+              154,
+              155
             ],
-            "fps": 8
+            "fps": 15.0
           }
         }
       },
@@ -1458,7 +1478,7 @@
         "sheet": "cutin/guard-cavalry.png",
         "frameWidth": 80,
         "frameHeight": 80,
-        "frames": 152,
+        "frames": 156,
         "anims": {
           "idle": {
             "frames": [
@@ -1629,9 +1649,13 @@
           "walk": {
             "frames": [
               150,
-              151
+              151,
+              152,
+              153,
+              154,
+              155
             ],
-            "fps": 8
+            "fps": 15.0
           }
         }
       },
@@ -1639,7 +1663,7 @@
         "sheet": "cutin/bandit.png",
         "frameWidth": 80,
         "frameHeight": 80,
-        "frames": 152,
+        "frames": 154,
         "anims": {
           "idle": {
             "frames": [
@@ -1810,9 +1834,11 @@
           "walk": {
             "frames": [
               150,
-              151
+              151,
+              152,
+              153
             ],
-            "fps": 8
+            "fps": 10.0
           }
         }
       },
@@ -1820,7 +1846,7 @@
         "sheet": "cutin/brigand.png",
         "frameWidth": 80,
         "frameHeight": 80,
-        "frames": 152,
+        "frames": 154,
         "anims": {
           "idle": {
             "frames": [
@@ -1991,9 +2017,11 @@
           "walk": {
             "frames": [
               150,
-              151
+              151,
+              152,
+              153
             ],
-            "fps": 8
+            "fps": 10.0
           }
         }
       },
@@ -2001,7 +2029,7 @@
         "sheet": "cutin/outlaw.png",
         "frameWidth": 80,
         "frameHeight": 80,
-        "frames": 152,
+        "frames": 154,
         "anims": {
           "idle": {
             "frames": [
@@ -2172,9 +2200,11 @@
           "walk": {
             "frames": [
               150,
-              151
+              151,
+              152,
+              153
             ],
-            "fps": 8
+            "fps": 10.0
           }
         }
       },
@@ -2182,7 +2212,7 @@
         "sheet": "cutin/band.png",
         "frameWidth": 80,
         "frameHeight": 80,
-        "frames": 152,
+        "frames": 155,
         "anims": {
           "idle": {
             "frames": [
@@ -2353,9 +2383,12 @@
           "walk": {
             "frames": [
               150,
-              151
+              151,
+              152,
+              153,
+              154
             ],
-            "fps": 8
+            "fps": 12.5
           }
         }
       },
@@ -2363,7 +2396,7 @@
         "sheet": "cutin/beast.png",
         "frameWidth": 80,
         "frameHeight": 80,
-        "frames": 151,
+        "frames": 153,
         "anims": {
           "idle": {
             "frames": [
@@ -2533,9 +2566,11 @@
           },
           "walk": {
             "frames": [
-              150
+              150,
+              151,
+              152
             ],
-            "fps": 8
+            "fps": 7.5
           }
         }
       },
@@ -2543,7 +2578,7 @@
         "sheet": "cutin/martial.png",
         "frameWidth": 80,
         "frameHeight": 80,
-        "frames": 152,
+        "frames": 154,
         "anims": {
           "idle": {
             "frames": [
@@ -2714,9 +2749,11 @@
           "walk": {
             "frames": [
               150,
-              151
+              151,
+              152,
+              153
             ],
-            "fps": 8
+            "fps": 10.0
           }
         }
       },
@@ -2724,7 +2761,7 @@
         "sheet": "cutin/sorcerer.png",
         "frameWidth": 80,
         "frameHeight": 80,
-        "frames": 152,
+        "frames": 157,
         "anims": {
           "idle": {
             "frames": [
@@ -2895,9 +2932,14 @@
           "walk": {
             "frames": [
               150,
-              151
+              151,
+              152,
+              153,
+              154,
+              155,
+              156
             ],
-            "fps": 8
+            "fps": 17.5
           }
         }
       },
@@ -2905,7 +2947,7 @@
         "sheet": "cutin/barbarian.png",
         "frameWidth": 80,
         "frameHeight": 80,
-        "frames": 152,
+        "frames": 154,
         "anims": {
           "idle": {
             "frames": [
@@ -3076,9 +3118,11 @@
           "walk": {
             "frames": [
               150,
-              151
+              151,
+              152,
+              153
             ],
-            "fps": 8
+            "fps": 10.0
           }
         }
       },
@@ -3086,7 +3130,7 @@
         "sheet": "cutin/transport.png",
         "frameWidth": 80,
         "frameHeight": 80,
-        "frames": 152,
+        "frames": 155,
         "anims": {
           "idle": {
             "frames": [
@@ -3257,9 +3301,12 @@
           "walk": {
             "frames": [
               150,
-              151
+              151,
+              152,
+              153,
+              154
             ],
-            "fps": 8
+            "fps": 12.5
           }
         }
       }

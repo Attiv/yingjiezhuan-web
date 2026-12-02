@@ -12,7 +12,7 @@
                   （原版 HEXZCHR 每个兵种图标是 32×64 上下两帧，正好是走路的交替帧）
   pictures/       31 张事件插画
   duel/           单挑动画图（15 帧 96×96）与 10 张单挑地形背景
-  cutin/          战斗特写：每兵种 60 帧待机 + 60 帧出手 + 30 帧受击 + 原版行走姿势
+  cutin/          战斗特写：每兵种 60 帧待机 + 60 帧出手 + 30 帧受击 + 原版进身帧
   bgm/            10 首原版音乐（转成 mp3，网页可直接播）
 
 只做裁切、整数倍放大（NEAREST）与逐像素拼版，不改动任何原版像素的颜色。
@@ -194,7 +194,7 @@ def make_duel(pack: Path) -> int:
 # ---------------------------------------------------------------- 战斗特写 ----
 def cutin_frames(ex: Path, start: int, n: int, idle: int, impact: int,
                  pair: bool, ranged: bool) -> tuple[list[Image.Image], int]:
-    """60 帧待机（呼吸）+ 60 帧出手 + 30 帧受击 + 原版行走姿势。
+    """60 帧待机（呼吸）+ 60 帧出手 + 30 帧受击 + 原版进身动作帧。
 
     待机：抬起 pivot 以上的躯干 1 像素，60 帧一个来回，脚下不动。
     出手：原版关键帧按时间铺满 60 帧，另把整体前冲/后坐的位移逐帧画进画布，
@@ -268,7 +268,7 @@ def cutin_frames(ex: Path, start: int, n: int, idle: int, impact: int,
         back = -round(10 * (1 - p) ** 2)
         hurt_frames.append(frame_canvas(pose, canvas, dx=back, dy=round(2 * (1 - p))))
 
-    walk_frames = [frame_canvas(pose, canvas) for pose in keys[:idle]]
+    walk_frames = [frame_canvas(pose, canvas) for pose in keys[idle:impact]]
     return idle_frames + attack_frames + hurt_frames + walk_frames, impact_out
 
 
@@ -287,7 +287,7 @@ def make_cutin(ex: Path) -> dict:
                 "idle": {"frames": list(range(0, 60)), "fps": 30},
                 "attack": {"frames": list(range(60, 120)), "fps": 60, "impact": impact_out},
                 "hurt": {"frames": list(range(120, 150)), "fps": 30},
-                "walk": {"frames": list(range(150, len(frames))), "fps": 8},
+                "walk": {"frames": list(range(150, len(frames))), "fps": (len(frames) - 150) * 2.5},  # 一轮跑步帧正好铺满 400ms 进身
             },
         }
         if slug == "catapult":
@@ -383,7 +383,7 @@ def main() -> None:
     print(f"剧情场景 {make_story(ex)} 张（23 座宫殿 + 5 张野外地平）")
     actors = make_cutin(ex)
     write_manifest(actors)
-    print(f"特写 {len(actors)} 个兵种（60 待机 + 60 出手 + 30 受击 + 原版行走姿势）")
+    print(f"特写 {len(actors)} 个兵种（60 待机 + 60 出手 + 30 受击 + 原版进身帧）")
     print(f"音乐 {make_bgm(pack)} 首")
     total = sum(f.stat().st_size for f in OUT.rglob("*") if f.is_file())
     print(f"素材总量 {total / 1024 / 1024:.1f} MB")
