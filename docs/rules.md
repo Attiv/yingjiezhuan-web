@@ -182,10 +182,14 @@
 ### 2026-12-04 装备修复验证
 
 - `npm test`：21 个文件、456 项通过；新增 14 项装备回归。
-- `PYTHONPATH=tools python3 -m unittest discover -s tests -p 'test_build_*.py'`：24 项通过。
-- `npm run build`：类型检查与生产构建通过，仍有主包体积提示；`tests/e2e.mjs` 通过语法检查，但未重跑完整浏览器回归。
+- `PYTHONPATH=tools uv run --no-project --with pillow --with numpy python -m unittest discover -s tests -p 'test_*.py'`：26 项通过，包含素材检查。
+- `npm run build`：类型检查与生产构建通过，仍有主包体积提示；干净目录的 `npm ci` 与 pnpm 冻结锁文件检查通过。
+- 浏览器分段回归通过 48/49 项，包含正篇开局装备、射程、特写、单挑、胜败、存读档、后期增援、剧情房间与修改器复制。独立剧情 `lantern-station` 开局进入房间的检查在 `tests/story-rooms.mjs:60` 等待超时，单独复跑仍能复现，尚未修复。
 - ego-browser 访问本地开发服务，实操陈留编成与汜水关出战，确认关羽、张飞的随身道具一致；Vite 收到一条浏览器扩展用户脚本的 `appendChild` 异常，不能据此宣称浏览器环境零报错。
-- `graphify update .`：AST 图谱已更新，`android/app/build.gradle` 有解析器语法警告，未修改该文件；未部署，也未重新生成 APK 或 EXE。
+- `npm run test:desktop`：536 个包内资源、安全加密上下文、渲染隔离、路径限制、剧情开局及加密存档刷新保留均通过。
+- GitHub Pages 已从 `main` 成功部署，线上首页、主程序、Service Worker 与素材清单逐字节匹配本地构建。
+- `npm run apk` 与 `npm run exe` 均完成：APK 复用原签名并通过 v2/v3 校验；Windows x64 便携 EXE 使用原生 NSIS 工具集 1.2.1，封装完整性检查通过。两包的 536 个网页资源均与 `dist/` 一致；未做 Android/Windows 实机安装测试，EXE 未代码签名。
+- `graphify update .`：AST 图谱已更新，`android/app/build.gradle` 有解析器语法警告，未修改该文件。
 
 ## 6. 来源
 

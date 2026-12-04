@@ -1332,8 +1332,11 @@ await step('后期关卡实机：大地图、民众护送、军乐队都能开�
     const end = await state();
     assert.ok(end.round >= 3 || end.stage === 'won' || end.stage === 'lost', `${lid} 应能推进到第 3 回合`);
     if (lid === 'c1_s0_b13') {
-      // 这一关第 3 回合开场有敌军增援，画面上要弹「敵軍增援」横幅
-      assert.ok((await page.evaluate(() => window.__yjz.banners())).includes('敵軍增援'), '第 3 回合应有增援横幅');
+      // 关纯、耿武和敌方贼兵同组进场，横幅按首支部队显示友军。
+      assert.ok((await page.evaluate(() => window.__yjz.banners())).includes('友軍增援'), '第 3 回合应有增援横幅');
+      const arrivals = end.units.filter(u => u.group === 'original_4');
+      assert.equal(arrivals.length, 5);
+      assert.ok(arrivals.every(u => u.on), '同组的友军和敌军均应登场');
     }
   }
 });
