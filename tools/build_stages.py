@@ -298,6 +298,8 @@ def build_ops(rec, at: list[int], lines: list[str]) -> list[dict]:
 
 def compile_stage_actions(scene: dict, block: dict, steps: list[dict], officers: dict[int, str]) -> tuple[list[dict], list[int]]:
     """将完整原始记录的动作挂在 pack 的指令边界上，保留其条件、选项与副作用。"""
+    from build_campaign import ITEM
+    item_keys = {v: k for k, v in ITEM.items()}
     dialogues = {d["offset"]: d["lines"] for d in scene.get("dialogues", [])}
 
     def condition(flag: int, clear: bool = False) -> tuple:
@@ -325,6 +327,8 @@ def compile_stage_actions(scene: dict, block: dict, steps: list[dict], officers:
             return kind, step["key"]
         if kind == "set":
             return kind, step["flag"], step["value"]
+        if kind == "item":
+            return kind, step["id"]
         if kind == "end":
             return (kind,)
         return None
@@ -375,6 +379,9 @@ def compile_stage_actions(scene: dict, block: dict, steps: list[dict], officers:
             if mnemonic in stage_kinds:
                 stage_codes.append(c)
                 events.append((None, c))
+            elif mnemonic == "add_item":
+                stage_codes.append(c)
+                events.append((("item", item_keys[args["item"]]), c))
             if mnemonic == "dialogue":
                 events.extend((("say", norm(line["text"])), None) for line in dialogues.get(args["text"], []))
             elif mnemonic in ("narration", "caption"):
@@ -401,8 +408,8 @@ def compile_stage_actions(scene: dict, block: dict, steps: list[dict], officers:
                for a, b, size in matcher.get_matching_blocks() for n in range(size)}
     if not matched and stage_codes:
         raise ValueError(f"block {block['index']} 的舞台动作没有正文锚点")
-    actions = iter(step["op"] for step in original_timeline(scene, [{"code": stage_codes}], officers)
-                   if step["t"] == "action")
+    actions = iter(step for step in original_timeline(scene, [{"code": stage_codes}], officers)
+                   if step["t"] in ("action", "item"))
     insertions: dict[int, list[dict]] = {}
     following = [len(steps)] * (len(events) + 1)
     for index in range(len(events) - 1, -1, -1):
@@ -414,14 +421,17 @@ def compile_stage_actions(scene: dict, block: dict, steps: list[dict], officers:
         if index in matched:
             previous = matched[index]
         if command is not None:
+            step = next(actions)
+            if step["t"] == "item" and index in matched:
+                continue
             # 挂在上一条已匹配指令之后；不能拖到下一句所在的条件分支里面。
             position = previous + 1 if previous is not None else following[index]
-            insertions.setdefault(position, []).append(next(actions))
+            insertions.setdefault(position, []).append(step)
     out: list[dict] = []
     line = 0
     for index in range(len(steps) + 1):
-        for op in insertions.get(index, []):
-            out.append({"t": "action", "op": {**op, "at": line}})
+        for step in insertions.get(index, []):
+            out.append({**step, "op": {**step["op"], "at": line}} if step["t"] == "action" else step)
         if index < len(steps):
             out.append(steps[index])
             line += steps[index]["t"] in ("say", "text")
@@ -430,6 +440,8 @@ def compile_stage_actions(scene: dict, block: dict, steps: list[dict], officers:
 
 def original_timeline(scene: dict, records: list[dict], officers: dict[int, str]) -> list[dict]:
     """已核对的线性记录直接保留指令先后；未知操作码不猜语义。"""
+    from build_campaign import ITEM
+    item_keys = {v: k for k, v in ITEM.items()}
     people = json.loads((EX / "text/officers.json").read_text(encoding="utf-8"))
     dialogues = {d["offset"]: d["lines"] for d in scene.get("dialogues", [])}
     songs = {2: "sad", 3: "peace", 11: "tension", 12: "camp"}
@@ -457,6 +469,8 @@ def original_timeline(scene: dict, records: list[dict], officers: dict[int, str]
                 out.append({"t": "gold", "n": a["value"]})
             elif m == "add_levels":
                 out.append({"t": "level", "id": officers[a["person"]], "n": a["levels"]})
+            elif m == "add_item":
+                out.append({"t": "item", "id": item_keys[a["item"]]})
             elif m == "set_flag":
                 out.append({"t": "set", "flag": f"orig_f{a['flag']}", "value": 0 if a["clear"] else 1})
             elif m == "load_map":

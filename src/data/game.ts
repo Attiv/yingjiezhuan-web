@@ -25,7 +25,7 @@ interface GameData {
   title: string; steps: Step[]; scenes: Record<string, Step[]>;
   battles: Record<string, BattleData>;
   maps: Record<string, { w: number; h: number; terrain: number[] }>;
-  officers: Record<string, { name: string; face: string; cls: number; level: number; lead: number; str: number; int: number }>;
+  officers: Record<string, { name: string; face: string; cls: number; level: number; lead: number; str: number; int: number; items: number[] }>;
   persons: Record<string, unknown>;
   speakers: Record<string, string>; faces: Record<string, string>; items: Record<string, number>;
 }
@@ -52,7 +52,7 @@ type BUnit = BUnitData;
 const TEMPLATE: Record<string, UnitInit> = Object.fromEntries(
   Object.entries(G.officers).map(([id, o]) => [id, {
     slot: 0, key: id, name: o.name, face: o.face, cls: o.cls, level: o.level,
-    lead: o.lead, str: o.str, int: o.int, x: 0, y: 0, mode: 7,
+    lead: o.lead, str: o.str, int: o.int, items: [...o.items], x: 0, y: 0, mode: 7,
   }]),
 );
 

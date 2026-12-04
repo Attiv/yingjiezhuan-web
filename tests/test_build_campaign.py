@@ -18,6 +18,29 @@ class BattleGenerationTests(unittest.TestCase):
         cls.scenarios = source.load_scenarios()
         cls.officers = source.officer_of()
 
+    def test_original_inventory_reaches_every_officer_and_scripted_unit(self):
+        by_name = {p["name"]: p for p in self.game["persons"].values()}
+        by_officer = {key: self.game["persons"][str(pid)] for pid, key in self.officers.items()}
+        for key, officer in self.game["officers"].items():
+            self.assertEqual(officer["items"], by_officer.get(key, {}).get("items", []), key)
+        for bid, battle in self.game["battles"].items():
+            for unit in battle["units"] + [u for group in battle["groups"].values() for u in group]:
+                if unit["name"] in by_name:
+                    self.assertEqual(unit["items"], by_name[unit["name"]]["items"], f"{bid} {unit['key']}")
+
+    def test_all_original_equipment_has_a_carrier_or_reward(self):
+        specs = json.loads((ROOT / "src/data/items.json").read_text())["items"]
+        obtained = {item for officer in self.game["officers"].values() for item in officer["items"]}
+        obtained.update(self.game["items"][step["id"]] for step in self.game["steps"] if step["t"] == "item")
+        for battle in self.game["battles"].values():
+            obtained.update(item for unit in battle["units"] + [u for group in battle["groups"].values() for u in group]
+                            for item in unit["items"])
+            obtained.update(treasure["item"] for treasure in battle["treasures"])
+            obtained.update(action["item"] if isinstance(action["item"], int) else self.game["items"][action["item"]]
+                            for event in battle["events"] for action in event["actions"] if action["op"] == "item")
+        self.assertEqual([(i, spec["name"]) for i, spec in specs.items()
+                          if spec["kind"] != "consumable" and int(i) not in obtained], [])
+
     def test_all_original_contact_records_have_battle_events(self):
         checked = 0
         for bid, battle in self.game["battles"].items():

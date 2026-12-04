@@ -35,15 +35,16 @@ OUT = ROOT / "public" / "assets"
 RES = 3
 NEAREST = Image.Resampling.NEAREST
 
-# HEXBCHR 里各兵种的动作帧组：兵种号、文件名、起始帧、帧数、待机帧数、命中帧局部号
+# HEXBCHR 里各兵种的动作帧组：兵种号、文件名、起始帧、帧数、待机帧数、命中帧局部号。
+# 末两帧是带火花的受击与后仰，不能编进攻击段。
 CUTIN = [
-    (0, "sword", 0, 8, 2, 6), (1, "spear", 8, 8, 1, 5), (2, "chariot", 16, 8, 2, 6),
-    (3, "archer", 24, 6, 1, 4), (4, "crossbow", 30, 6, 1, 4), (5, "catapult", 36, 5, 1, 3),
-    (6, "light-cavalry", 46, 10, 2, 8), (7, "heavy-cavalry", 56, 10, 2, 8),
-    (8, "guard-cavalry", 66, 10, 2, 8), (9, "bandit", 76, 8, 2, 6), (10, "brigand", 84, 8, 2, 6),
-    (11, "outlaw", 92, 8, 2, 6), (12, "band", 100, 9, 2, 7), (13, "beast", 109, 6, 1, 4),
-    (14, "martial", 115, 8, 2, 6), (15, "sorcerer", 123, 11, 2, 9), (16, "barbarian", 134, 8, 2, 6),
-    (18, "transport", 145, 9, 2, 7),
+    (0, "sword", 0, 8, 2, 5), (1, "spear", 8, 8, 1, 5), (2, "chariot", 16, 8, 2, 5),
+    (3, "archer", 24, 6, 1, 3), (4, "crossbow", 30, 6, 1, 3), (5, "catapult", 36, 5, 1, 2),
+    (6, "light-cavalry", 46, 10, 2, 7), (7, "heavy-cavalry", 56, 10, 2, 7),
+    (8, "guard-cavalry", 66, 10, 2, 7), (9, "bandit", 76, 8, 2, 5), (10, "brigand", 84, 8, 2, 5),
+    (11, "outlaw", 92, 8, 2, 5), (12, "band", 100, 9, 2, 6), (13, "beast", 109, 6, 1, 3),
+    (14, "martial", 115, 8, 2, 5), (15, "sorcerer", 123, 11, 2, 8), (16, "barbarian", 134, 8, 2, 5),
+    (18, "transport", 145, 9, 2, 6),
 ]
 RANGED = {3, 4, 5}
 
@@ -259,11 +260,11 @@ def cutin_frames(ex: Path, start: int, n: int, idle: int, impact: int,
         attack_frames.append(frame_canvas(attack_keys[k], canvas, dx=lunge, dy=hop))
 
     hurt_frames = []
-    hit_key = keys[min(impact, n - 1)]
-    fall_key = keys[min(n - 1, impact + 1)]
+    hit_key = keys[-2]
+    fall_key = keys[-1]
     for f in range(30):
         p = f / 29
-        # 前一截还停在命中姿势，后一截才换成原版的后仰帧；全程平滑退让，不再是一张图横着滑。
+        # 先播带火花的受击帧，再接后仰；两帧都只给守方使用。
         pose = hit_key if p < 0.32 else fall_key
         back = -round(10 * (1 - p) ** 2)
         hurt_frames.append(frame_canvas(pose, canvas, dx=back, dy=round(2 * (1 - p))))
@@ -287,7 +288,7 @@ def make_cutin(ex: Path) -> dict:
                 "idle": {"frames": list(range(0, 60)), "fps": 30},
                 "attack": {"frames": list(range(60, 120)), "fps": 60, "impact": impact_out},
                 "hurt": {"frames": list(range(120, 150)), "fps": 30},
-                "walk": {"frames": list(range(150, len(frames))), "fps": (len(frames) - 150) * 60 / max(1, impact_out)},  # 守方跑姿同步到攻方命中帧
+                "walk": {"frames": list(range(150, len(frames))), "fps": (len(frames) - 150) * 60 / max(1, impact_out)},
             },
         }
         if slug == "catapult":

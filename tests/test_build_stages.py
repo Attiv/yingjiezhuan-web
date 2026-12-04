@@ -49,7 +49,10 @@ class StageGenerationTests(unittest.TestCase):
             chapter, scene, block = map(int, match.groups())
             original = scenarios[chapter]["scenes"][scene]
             compiled, _ = build.compile_stage_actions(original, original["blocks"][block], steps, officers)
-            self.assertEqual([step for step in compiled if step["t"] != "action"], steps, sid)
+            self.assertEqual([step for step in compiled if step["t"] not in ("action", "item")],
+                             [step for step in steps if step["t"] != "item"], sid)
+            for step in (s for s in steps if s["t"] == "item"):
+                self.assertEqual(compiled.count(step), steps.count(step), sid)
 
     def test_location_opening_is_kept_with_later_run_records(self):
         scene = build.load_scenarios()[1]["scenes"][3]

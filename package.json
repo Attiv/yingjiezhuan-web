@@ -3,19 +3,24 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "main": "desktop/main.cjs",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build && node scripts/generate-pwa.mjs",
     "preview": "vite preview --host 127.0.0.1",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "apk": "node scripts/build-apk.mjs"
+    "apk": "node scripts/build-apk.mjs",
+    "exe": "npm run build && electron-builder --config electron-builder.yml --win portable --x64 --publish never",
+    "test:desktop": "node tests/desktop-smoke.mjs"
   },
   "dependencies": {
     "opencc-js": "^1.4.2",
     "phaser": "^4.2.1"
   },
   "devDependencies": {
+    "electron": "45.6.0",
+    "electron-builder": "26.18.0",
     "playwright-core": "^1.65.0",
     "typescript": "^7.0.2",
     "vite": "^8.3.8",

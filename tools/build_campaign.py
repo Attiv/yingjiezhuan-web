@@ -258,6 +258,7 @@ def parse_drama() -> dict[str, list[dict]]:
 # ---------------------------------------------------------------- 战斗 ----
 def convert_units(battle: dict, officers: dict, persons: dict) -> tuple[list[dict], dict[str, list[dict]]]:
     units, groups = [], {}
+    by_name = {p["name"]: p for p in persons.values()}
     for i, u in enumerate(battle.get("units", [])):
         side = u["side"]
         officer = u.get("officer")
@@ -287,6 +288,7 @@ def convert_units(battle: dict, officers: dict, persons: dict) -> tuple[list[dic
             str_, int_, lead = stats[0], stats[1], stats[2]
             face = f"cls{cls}"
             key = u.get("tag") or name
+            person = persons.get(int(key[7:])) if key.startswith("person_") else by_name.get(name)
         # 战斗里显式写的兵种/等级覆盖武将默认值
         if u.get("class"):
             cls = CLASS.get(u["class"], cls)
@@ -300,7 +302,7 @@ def convert_units(battle: dict, officers: dict, persons: dict) -> tuple[list[dic
             "cls": cls, "level": level, "lead": lead, "str": str_, "int": int_,
             "x": u["pos"][0], "y": u["pos"][1], "mode": mode,
             "goal": goal, "target": target, "commander": bool(u.get("commander")),
-            "fixed": side == "player", "items": [],
+            "fixed": side == "player", "items": list((officers.get(officer) or person or {}).get("items", [])),
         }
         if u.get("group"):
             groups.setdefault(u["group"], []).append(item)
@@ -341,7 +343,7 @@ def convert_events(events: list[dict]) -> list[dict]:
             elif typ == "set_objective":
                 acts.append({"op": "objective", "text": clean(a["text"])})
             elif typ == "give_item":
-                acts.append({"op": "item", "item": a["item"]})
+                acts.append({"op": "item", "item": a["item"], **({"target": t["a"]} if t.get("a") else {})})
             elif typ == "give_gold":
                 acts.append({"op": "gold", "n": a["amount"]})
             elif typ == "halve":
@@ -773,11 +775,14 @@ def split_branch_lines(scenes: dict[str, list[dict]], stages: dict) -> None:
 
 
 def main() -> None:
+    from build_stages import officer_of
     officers_toml = tomllib.loads((PACK / "officers.toml").read_text(encoding="utf-8"))["officer"]
     pack_json = json.loads((PACK / "original-pack.json").read_text(encoding="utf-8"))
     face_of = {p["officer"]: p["portrait"] for p in pack_json.get("portraits", [])}
 
     persons = bakdata()
+    officer_ids = officer_of()
+    person_of = {oid: persons[pid] for pid, oid in officer_ids.items()}
     pack_officer = {o["officer"]: o for o in pack_json.get("officers", [])}
     officers: dict[str, dict] = {}
     for o in officers_toml:
@@ -796,6 +801,7 @@ def main() -> None:
             "lead": o.get("lead", 50), "str": o.get("str", 50), "int": o.get("int", 50),
             "face": f"faces/{portrait:03d}" if portrait is not None else "portraits/_unknown",
             "portrait": portrait,
+            "items": list(person_of.get(oid, {}).get("items", [])),
         }
 
     # 序章直接消费原始record编译的时间线；先生成舞台数据，避免依赖陈旧JSON。
@@ -851,6 +857,8 @@ def main() -> None:
     battle_files = sorted((PACK / "battles").glob("*.toml"))
     battles: dict[str, dict] = {}
     sources = load_scenarios()
+    maps = load_maps()
+    equipment = {int(i) for i, s in item_specs()["items"].items() if s["kind"] != "consumable"}
     for f in battle_files:
         text = f.read_text(encoding="utf-8")
         b = tomllib.loads(text)
@@ -864,6 +872,31 @@ def main() -> None:
         battles[b["id"]] = convert_battle(b["id"], b, officers, persons)
         chapter, scene, block = map(int, re.search(r"SNR(\d+)D.R3 scene (\d+) block (\d+)", text.splitlines()[0]).groups())
         original = next(b for b in sources[chapter]["scenes"][scene]["blocks"] if b["index"] == block)
+        battle = battles[b["id"]]
+        for record in original["records"]:
+            rewards = [c["args"][0]["value"] for c in record["code"]
+                       if c["mnemonic"] == "add_item" and c["args"][0]["value"] in equipment]
+            trigger = record["trigger"]
+            args = trigger["args"]
+            if trigger["kind_name"] == "unit_at_cell" and rewards:
+                x, y = args[3], args[2]
+                map_data = maps[battle["map"]]
+                # 同一原始 block 可拆成两张战场，只在本图的宝物库补奖励。
+                if map_data["terrain"][y * map_data["w"] + x] != 16:
+                    continue
+                for item in rewards:
+                    if not any(t["x"] == x and t["y"] == y for t in battle["treasures"]):
+                        battle["treasures"].append({"x": x, "y": y, "item": item, "gold": 0})
+            elif trigger["kind_name"] == "unit_contact" and rewards:
+                a, d = (officer_ids.get(pid, f"person_{pid}") for pid in (args[0] | args[1] << 8, args[2] | args[3] << 8))
+                for event in battle["events"]:
+                    if event["trigger"] != {"type": "adjacent", "a": a, "b": d}:
+                        continue
+                    for item in rewards:
+                        if not any(action["op"] == "item" and (action["item"] == item or ITEM.get(action["item"]) == item)
+                                   for action in event["actions"]):
+                            at = next((i for i, action in enumerate(event["actions"]) if action["op"] == "retreat"), len(event["actions"]))
+                            event["actions"].insert(at, {"op": "item", "item": item, "target": a})
         for event in battles[b["id"]]["events"]:
             trigger = event["trigger"]
             if trigger["type"] != "reach":
@@ -887,7 +920,6 @@ def main() -> None:
         if u["key"] in required:
             u["requiresFlag"] = required[u["key"]]
     restore_guan_yu_events(battles, scenes, persons)
-    maps = load_maps()
     steps, start = convert_campaign(scenes, battles)
 
     # 剧本里出现的说话人：能查到名字的就记下，查不到的原样显示

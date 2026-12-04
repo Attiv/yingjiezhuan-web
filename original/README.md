@@ -48,7 +48,7 @@
   网页版在 `src/scene.ts` 里按阵营和移动方向做 `setFlipX`，所以原始 PNG 不要预先翻转。
 - **战斗帧分组**：`hexbchr` 按兵种连续排列，顺序同 `src/data/tables.json` 的 `classNames`
   （短兵 0–7、长兵 8–15、战车 16–23…运输队 145–153），每组排法一致：开头 1–2 帧待机、中间出手、
-  带爆发帧算命中、末帧后仰受击。发石车是机器/乘员两帧交替存，用前要合成。
+  末两帧是带火花的受击与后仰，不属于出手段。发石车是机器/乘员两帧交替存，用前要合成。
   网页版用到的切帧表在 `tools/make_original_assets.py` 的 `CUTIN_CLASSES`。
 - **效果音**：不在本提取产物里。原版由 `SBOPL2.COM` 在 OPL2 上实时合成，乐谱经
   `int 66h`（`ah=0`，`ds:dx` 指向数据）送给驱动；网页版改用 21 个 CC0 音效，见 `public/assets/CREDITS.md`。

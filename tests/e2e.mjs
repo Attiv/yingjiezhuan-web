@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { open } from '../tools/browser.mjs';
 import { verifyCamera } from './camera.mjs';
 import { verifyCombatAnimation } from './combat-animation.mjs';
+import { verifyAttackRange } from './attack-range.mjs';
 import { verifyTrainerRecruit } from './trainer-recruit.mjs';
 import { verifySupport } from './support.mjs';
 import { verifyBeihaiRoom, verifyRooms, verifyXuzhouRooms, verifyXuzhouSecondScene, verifyXuzhouReturnRooms, verifyXiaopeiReturnRooms, verifyBranchStageSave, verifyImportedStories, verifyLubuEnvoyRooms, verifyXuchangRoom, verifyGenericGroupRoom, verifyDepartureRoom, verifyChoiceRoom, verifyXuShuRooms, verifyActionRoomPause, verifyMergedTailRoom, verifyLongChoiceRoom, verifyBranchOptionRooms } from './story-rooms.mjs';
@@ -416,6 +417,12 @@ await step('营地：500 金（曹操在序章拨的那笔）、三人编成（�
   assert.match(card, /經驗\d+\/100/);
   assert.match(card, /兵力\d+/);
   assert.match(card, /策略\d+ 條/);
+  await page.click('[data-pick="guan_yu"]');
+  assert.deepEqual((await storyNow()).roster.guan_yu.items, [12], '关羽初始携带青龙刀');
+  assert.match(await page.textContent('#screen .info'), /青龙偃月刀|靑龍偃月刀/);
+  await page.click('[data-pick="zhang_fei"]');
+  assert.deepEqual((await storyNow()).roster.zhang_fei.items, [15], '张飞初始携带蛇矛');
+  assert.match(await page.textContent('#screen .info'), /蛇矛/);
   await page.click('[data-pick="liu_bei"]');
   // 商店价格照原版道具表：豆 100、酒 120、伤药 300
   const shop = await page.textContent('#screen .card');
@@ -602,6 +609,10 @@ await step('自动行动镜头：友军与敌军逐格跟随、瞬时终点、�
 
 await step('战斗特写人数：按交手前兵力每600一档、最多5人，命中与击破不在本次减员', async () => {
   await verifyCombatAnimation(page);
+});
+
+await step('攻击范围：菜单与选目标显示完整射程，保留弓兵盲区，敌军也能查看攻击覆盖', async () => {
+  await verifyAttackRange(page);
 });
 
 await step('手机触屏：横屏布局、单指拖镜头、小地图定位、取消和系统菜单、竖屏旋转提示', async () => {
@@ -820,11 +831,12 @@ await step('选中关羽：蓝格能走、橙格能打到，站着的部队会�
     const sc = window.__yjz.scene;
     clearInterval(window.__walkTimer);
     sc.speed = window.__prevSpeed;
-    return { frames: window.__walkSeen, total: sc.textures.get(`tokens:${window.__yjz.b.level}`).frameTotal, png: window.__walkShot };
+    const texture = sc.textures.get(`tokens:${window.__yjz.b.level}`);
+    return { frames: window.__walkSeen, complete: Array.from({ length: 47 * 4 }, (_, i) => texture.has(i)).every(Boolean), png: window.__walkShot };
   });
   assert.ok(walk.png, '应抓到棋子迈步中的一帧');
   writeFileSync(`${SHOTS}25-walking.png`, Buffer.from(walk.png.split(',')[1], 'base64'));
-  assert.equal(walk.total, 189, '棋子图集：47 列 × 4 行 + 整图帧');
+  assert.ok(walk.complete, '棋子图集包含47列×4组动作，紧凑排布末行允许留空');
   const standing = guan.cls * 2;
   assert.ok(walk.frames.includes(standing), `出现站立帧 ${standing}`);
   assert.ok(walk.frames.includes(standing + 47), `出现行走帧 ${standing + 47}`);
@@ -854,7 +866,7 @@ await step('战场全部角色映射：47列原图，刘备三兵种、吕布、
     ] };
   });
   assert.equal(result.columns, 47);
-  assert.equal(result.rows.length, 1499);
+  assert.equal(result.rows.length, 1500);
   assert.deepEqual(result.specials.map((r) => r[2]), [38, 39, 40, 45, 46]);
   for (const [key, cls, col] of result.rows) {
     assert.ok(col >= 0 && col < 47 && ![41, 42, 43, 44].includes(col), `${key}/${cls}形象有效`);
@@ -921,16 +933,20 @@ await step('查看敌军状态（不能下令）', async () => {
 
 await step('战斗特写：待机 60 帧呼吸、出手 60 帧、受击 30 帧，全按原版帧表播', async () => {
   // 静态：18 个兵种的图集都是 150 帧，三个动作的帧表与帧率都对得上
-  const atlas = await page.evaluate(() => [...window.__yjz.scene.ready.entries()].map(([ac, key]) => {
-    const tex = window.__yjz.scene.textures.get(key);
-    const anim = (n) => window.__yjz.scene.anims.get(`${key}:${n}`);
-    const span = (an) => {
-      const n = an.frames.map((f) => f.textureFrame ?? f.frame ?? f.index);
-      return [n[0], n[n.length - 1], n.length];
-    };
-    const summary = (n) => ({ frames: anim(n).frames.map((f) => f.textureFrame), frameRate: anim(n).frameRate });
-    return { sheet: ac.sheet, sheetFrames: tex.frameTotal - 1, idle: summary('idle'), attack: summary('attack'), hurt: summary('hurt'), span: { idle: span(anim('idle')), attack: span(anim('attack')), hurt: span(anim('hurt')) } };
-  }));
+  const atlas = await page.evaluate(() => {
+    const sc = window.__yjz.scene;
+    const used = new Set(sc.b.units.map(u => sc.actorOf(u)));
+    return [...sc.ready.entries()].filter(([ac]) => used.has(ac)).map(([ac, key]) => {
+      const tex = sc.textures.get(key);
+      const anim = (n) => sc.anims.get(`${key}:${n}`);
+      const span = (an) => {
+        const n = an.frames.map((f) => f.textureFrame ?? f.frame ?? f.index);
+        return [n[0], n[n.length - 1], n.length];
+      };
+      const summary = (n) => ({ frames: anim(n).frames.map((f) => f.textureFrame), frameRate: anim(n).frameRate });
+      return { sheet: ac.sheet, sheetFrames: tex.frameTotal - 1, idle: summary('idle'), attack: summary('attack'), hurt: summary('hurt'), span: { idle: span(anim('idle')), attack: span(anim('attack')), hurt: span(anim('hurt')) } };
+    });
+  });
   assert.equal(atlas.length, 3, '汜水关用到短兵、弓兵、轻骑兵三个兵种');
   for (const a of atlas) {
     assert.ok(a.sheetFrames >= 150, `${a.sheet} 图集应有 150 帧，实际 ${a.sheetFrames}`);
@@ -997,13 +1013,14 @@ await step('战斗特写：待机 60 帧呼吸、出手 60 帧、受击 30 帧�
   const att = seenFrames.map((f) => f[0]);
   const def = seenFrames.map((f) => f[1]);
   const during = (list, lo, hi) => [...new Set(list.filter((f) => f >= lo && f <= hi))];
-  assert.ok(during(att, 0, 59).length >= 8, `攻方待机应播够呼吸帧，实际 ${during(att, 0, 59).length} 帧`);
+  // 近战亮相约230ms，30fps只播约7帧；检查呼吸确实切帧。
+  assert.ok(during(att, 0, 59).length >= 2, `攻方待机应切换呼吸帧，实际 ${during(att, 0, 59).length} 帧`);
   assert.ok(during(att, 60, 119).length >= 25, `攻方出手应播到 60~119 帧，实际 ${during(att, 60, 119).length} 帧`);
   assert.ok(during(def, 120, 149).length >= 8, `守方应播受击帧，实际 ${during(def, 120, 149).length} 帧`);
   const firstAttack = att.findIndex((f) => f >= 60 && f <= 119);
   const firstHurt = def.findIndex((f) => f >= 120 && f <= 149);
   assert.ok(firstAttack > 3, '先待机呼吸，再出手');
-  // 近战包含双方行进碰面，亮相到出手仍应紧凑。
+  // 近战由攻方随出手进身，亮相到出手仍应紧凑。
   const lead = seenFrames[firstAttack][2] - seenFrames[0][2];
   console.log(`    特写亮相 → 出手 ${Math.round(lead)}ms`);
   assert.ok(lead < 950, `特写亮相到挥刀应紧凑，实际 ${Math.round(lead)}ms`);

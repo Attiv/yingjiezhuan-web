@@ -104,9 +104,9 @@ let onEsc = 0; // 按 Esc 时回答的选项序号；-1 = 必须自己选
 let autoTalk = false; // 仅开发模式的 ?fast：对话不等点击
 let aside = false; // 正在点人问话：此时的点击只翻那一句
 
-/** 武将的初始成长：等级取原版数据，其余空白。 */
+/** 武将首次入队时带上原版初始装备；已有存档中的道具不重置。 */
 const blank = (id: string) => ({
-  level: officers[id]?.level ?? 1, exp: 0, items: [] as number[],
+  level: officers[id]?.level ?? 1, exp: 0, items: [...(officers[id]?.items ?? [])],
   lead: officers[id]?.lead ?? 0, str: officers[id]?.str ?? 0, int: officers[id]?.int ?? 0,
 });
 
@@ -1236,14 +1236,14 @@ function select(u: Unit) {
   pick = null;
   mode = 'unit';
   closeMenu();
-  if (u.moved) scene.mark([[u.x, u.y]], 'move', { cells: cellsOf(attackTargets(b, u)), kind: 'attack' });
+  if (u.moved) scene.mark([[u.x, u.y]], 'move', { cells: rangeCells(b, u.x, u.y, TB.range[u.cls]), kind: 'attack' });
   else {
     const move = reachCells(u);
     scene.mark(move, 'move', { cells: threatCells(u, move), kind: 'attack' });
   }
   if (!rangeHint) {
     rangeHint = true;
-    log('藍格：可移動。　橙格：走過去能攻擊到的範圍。');
+    log('藍格：可移動。　橙格：走過去能攻擊到的範圍；移動後顯示當前射程。');
   }
   renderUnit(u);
   renderTurn();
@@ -1255,9 +1255,10 @@ function openCommand() {
   const u = sel!;
   mode = 'menu';
   pick = null;
-  scene.unmark();
   renderTurn();
   const foes = attackTargets(b, u);
+  const range = rangeCells(b, u.x, u.y, TB.range[u.cls]);
+  scene.mark(cellsOf(foes), 'attack', { cells: range, kind: 'attack' });
   const casts = knownStrategies(u).flatMap((id) => {
     const ts = castTargets(b, u, id);
     if (!ts.length) return [];
@@ -1273,7 +1274,7 @@ function openCommand() {
     return { label: st ? `${itemName(id)}・${st.name}` : itemName(id), on: () => openItemMenu(u, id) };
   });
   openMenu([
-    { label: '攻击', on: foes.length ? () => aim(foes, 'attack', (t) => doAttack(b, u.slot, t.slot)) : undefined },
+    { label: '攻击', on: foes.length ? () => aim(foes, 'attack', (t) => doAttack(b, u.slot, t.slot), '选择橙色射程内的敌军。', range) : undefined },
     { label: '策略', on: casts.length ? () => openMenu(casts, u, true) : undefined },
     { label: '道具', on: bag.length ? () => openMenu(bag, u, true) : undefined },
     { label: '待命', on: () => act(doWait(b, u.slot)) },
@@ -1296,11 +1297,11 @@ function openItemMenu(u: Unit, id: number) {
     { label: '丢弃', on: () => act(doDrop(b, u.slot, id)) },
   ], u);
 }
-function aim(targets: Unit[], kind: 'attack' | 'aid', run: (t: Unit) => Ev[], hint?: string) {
+function aim(targets: Unit[], kind: 'attack' | 'aid', run: (t: Unit) => Ev[], hint?: string, range?: [number, number][]) {
   mode = 'target';
   pick = { targets, run };
   closeMenu();
-  scene.mark(cellsOf(targets), kind);
+  scene.mark(cellsOf(targets), kind, range ? { cells: range, kind } : undefined);
   log(hint ?? (kind === 'aid' ? '选择使用对象。' : '选择目标。'));
 }
 
@@ -1374,10 +1375,11 @@ async function onCell(x: number, y: number) {
   }
   if (!t) return deselect();
   if (canCommand(b, t)) return select(t);
-  // 不能下令的部队（敌军、友军、已行动）：只查看状态和移动范围
+  // 不能下令的部队也可查看移动与攻击覆盖，方便判断敌军威胁。
   playSfx('cursor', 0.5);
   deselect();
-  scene.mark(reachCells(t), 'move');
+  const move = reachCells(t);
+  scene.mark(move, 'move', { cells: threatCells(t, move), kind: 'attack' });
   renderUnit(t);
 }
 

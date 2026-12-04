@@ -91,7 +91,7 @@ export type BAction =
   | { op: 'flag'; flag: string; value: Flag }
   | { op: 'retreat'; target: string }
   | { op: 'level'; target: string; n: number }
-  | { op: 'item'; item: string | number }
+  | { op: 'item'; item: string | number; target?: string }
   | { op: 'gold'; n: number }
   | { op: 'halve'; side: 'player' | 'ally' | 'enemy'; stat: string }
   | { op: 'spawn'; group: string }
@@ -307,7 +307,7 @@ function act(b: Battle, a: BAction, u: Unit | null, evs: Ev[]): void {
     case 'level': if (target) script.levels(target, a.n, evs); break;
     case 'item': {
       const id = typeof a.item === 'number' ? a.item : itemId(a.item);
-      const owner = u ?? b.units.find((x) => x.mode === 7 && x.on);
+      const owner = a.target ? target : u ?? b.units.find((x) => x.mode === 7 && x.on);
       if (id !== undefined && owner) script.item(owner, id, evs);
       break;
     }

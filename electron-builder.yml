@@ -1,0 +1,20 @@
+appId: dev.vitta.yingjiezhuan
+productName: Yingjiezhuan
+directories:
+  output: releases/windows
+files:
+  - dist/**/*
+  - desktop/main.cjs
+  - package.json
+  - '!node_modules/**/*'
+npmRebuild: false
+toolsets:
+  nsis: 1.2.1
+win:
+  target:
+    - target: portable
+      arch: [x64]
+  icon: public/icons/pwa-512.png
+  signAndEditExecutable: false
+portable:
+  artifactName: yingjiezhuan-${version}-windows-x64.exe

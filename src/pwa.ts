@@ -1,5 +1,5 @@
-// APK 直接读取包内资源，无需再通过浏览器离线缓存复制一份。
-if (import.meta.env.PROD && location.hostname !== 'appassets.androidplatform.net' && 'serviceWorker' in navigator) {
+// 安装包直接读取本地资源，只有网页需要 Service Worker 离线缓存。
+if (import.meta.env.PROD && ['http:', 'https:'].includes(location.protocol) && location.hostname !== 'appassets.androidplatform.net' && 'serviceWorker' in navigator) {
   const register = () => {
     void navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch((error: unknown) => {
       console.warn('离线支持未启用：', error);
