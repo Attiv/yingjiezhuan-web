@@ -1,6 +1,6 @@
 import { registerLevel, setItemTable, setTerrainTable, type BattleEvent, type Deploy, type Level, type UnitInit } from '../rules/turn';
 import type { Script, Step } from '../story';
-import type { Battle } from '../rules/types';
+import type { Battle, Roster } from '../rules/types';
 import raw from './game.json';
 
 /** game.json 的结构：生成脚本的输出，字段按下面的接口读，多出来的键不用管。 */
@@ -187,13 +187,15 @@ export function battleGuide(id: string): BattleGuide | undefined {
   return { name: battle.name, goal: battle.goal, turnLimit: battle.turnLimit, duels };
 }
 
-/** 默认出征名单：必带的先排，再按队伍顺序补满。 */
-export function defaultDeploy(id: string, party: string[]): string[] {
+/** 默认出征名单：必带的先排，再按当前等级从高到低补满；同级保留队伍顺序。 */
+export function defaultDeploy(id: string, party: string[], roster: Roster = {}): string[] {
   const lv = level(id);
   if (!lv?.deploy) return [];
   const { max, required, forbidden } = lv.deploy;
   const out = [...required.filter((k) => TEMPLATE[k])];
-  for (const k of party) {
+  const ranked = [...party].sort((a, b) =>
+    (roster[b]?.level ?? TEMPLATE[b]?.level ?? 0) - (roster[a]?.level ?? TEMPLATE[a]?.level ?? 0));
+  for (const k of ranked) {
     if (out.length >= max) break;
     if (forbidden.includes(k) || out.includes(k) || !TEMPLATE[k]) continue;
     out.push(k);

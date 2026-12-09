@@ -2,6 +2,7 @@ const MAX_ARCHIVE_BYTES = 10 * 1024 * 1024;
 
 declare global {
   interface Window {
+    DesktopWebDav?: { request(method: WebDavMethod, url: string, authorization: string, body: string): Promise<NativeResponse> };
     AndroidWebDav?: { request(id: string, method: string, url: string, authorization: string, body: string): void };
     __yjzAndroidApp?: boolean;
     __yjzWebDavResolve?: (id: string, status: number, body: string, error: string) => void;
@@ -108,7 +109,9 @@ export async function requestWebDav(
   let status: number;
   let responseBody = '';
   let error = '';
-  if (window.__yjzAndroidApp) {
+  if (window.DesktopWebDav) {
+    ({ status, body: responseBody, error } = await window.DesktopWebDav.request(method, url, authorization, body));
+  } else if (window.__yjzAndroidApp) {
     ({ status, body: responseBody, error } = await nativeRequest(method, url, authorization, body));
   } else {
     const response = await fetch(url, {

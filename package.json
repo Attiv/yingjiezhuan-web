@@ -12,7 +12,9 @@
     "typecheck": "tsc --noEmit",
     "apk": "node scripts/build-apk.mjs",
     "exe": "npm run build && electron-builder --config electron-builder.yml --win portable --x64 --publish never",
-    "test:desktop": "node tests/desktop-smoke.mjs"
+    "mac": "npm run build && electron-builder --config electron-builder.yml --mac dmg --arm64 --config.directories.output=releases/macos --publish never",
+    "test:desktop": "node tests/desktop-smoke.mjs",
+    "test:desktop:webdav": "node tests/desktop-webdav.mjs"
   },
   "dependencies": {
     "opencc-js": "^1.4.2",

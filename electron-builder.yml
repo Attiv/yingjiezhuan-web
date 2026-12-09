@@ -4,7 +4,7 @@ directories:
   output: releases/windows
 files:
   - dist/**/*
-  - desktop/main.cjs
+  - desktop/*.cjs
   - package.json
   - '!node_modules/**/*'
 npmRebuild: false
@@ -18,3 +18,10 @@ win:
   signAndEditExecutable: false
 portable:
   artifactName: yingjiezhuan-${version}-windows-x64.exe
+mac:
+  target: dmg
+  category: public.app-category.strategy-games
+  icon: public/icons/pwa-512.png
+  identity: '-'
+  hardenedRuntime: false
+  artifactName: yingjiezhuan-${version}-macos-${arch}.${ext}

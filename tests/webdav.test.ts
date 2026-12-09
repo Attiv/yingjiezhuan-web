@@ -51,4 +51,19 @@ describe('WebDAV archive endpoint', () => {
     expect(await requestWebDav('PUT', 'https://dav.example/save.yjzsave', '', '', 'ciphertext')).toBe('');
     expect(fetch).not.toHaveBeenCalled();
   });
+
+  it('uses the desktop bridge for uploads and downloads without browser fetch', async () => {
+    const request = vi.fn()
+      .mockResolvedValueOnce({ status: 201, body: '', error: '' })
+      .mockResolvedValueOnce({ status: 200, body: 'YJZENC1:abc', error: '' })
+      .mockResolvedValueOnce({ status: 0, body: '', error: 'WebDAV 请求超时。' });
+    const fetch = vi.fn();
+    vi.stubGlobal('window', { DesktopWebDav: { request } });
+    vi.stubGlobal('fetch', fetch);
+    expect(await requestWebDav('PUT', 'https://dav.example/save.yjzsave', 'user', 'password', 'ciphertext')).toBe('');
+    expect(request).toHaveBeenNthCalledWith(1, 'PUT', 'https://dav.example/save.yjzsave', `Basic ${btoa('user:password')}`, 'ciphertext');
+    expect(await requestWebDav('GET', 'https://dav.example/save.yjzsave', '', '')).toBe('YJZENC1:abc');
+    await expect(requestWebDav('GET', 'https://dav.example/save.yjzsave', '', '')).rejects.toThrow(/超时/);
+    expect(fetch).not.toHaveBeenCalled();
+  });
 });

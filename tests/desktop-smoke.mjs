@@ -11,7 +11,9 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const profile = realpathSync(mkdtempSync(join(tmpdir(), 'yjz-desktop-')));
 let desktop;
 try {
-  desktop = await _electron.launch({ executablePath, args: [`--user-data-dir=${profile}`, root] });
+  const packaged = process.argv[2];
+  desktop = await _electron.launch({ executablePath: packaged || executablePath,
+    args: [`--user-data-dir=${profile}`, ...(packaged ? [] : [root])] });
   assert.equal(await desktop.evaluate(({ app }) => app.getPath('userData')), profile);
   const page = await desktop.firstWindow();
   const errors = [];

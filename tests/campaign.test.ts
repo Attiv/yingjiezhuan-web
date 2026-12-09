@@ -14,6 +14,21 @@ import { checkScript, currentStep, nextStep, restoreStoryPosition, startStory, t
 /** 剧本里所有出现的插幕名。 */
 const scenes = new Map<string, Step[]>();
 
+describe('默认出征名单', () => {
+  it('必带武将优先，其余名额按当前等级补满，排除禁用和无效武将', () => {
+    const party = ['liu_bei', 'missing', 'gongsun_zan', 'zhao_yun', 'jian_yong'];
+    const roster: Roster = Object.fromEntries(party.map((id, i) => [id, { level: [1, 99, 99, 60, 50][i], exp: 0, items: [] }]));
+    expect(defaultDeploy('c0_s0_b5', party, roster)).toEqual(['guan_yu', 'zhang_fei', 'zhao_yun']);
+    expect(party).toEqual(['liu_bei', 'missing', 'gongsun_zan', 'zhao_yun', 'jian_yong']);
+  });
+
+  it('没有成长记录时用初始等级，同级保持入队顺序且不重复出征', () => {
+    expect(defaultDeploy('c0_s0_b5', ['liu_bei', 'zhuge_liang'])).toEqual(['guan_yu', 'zhang_fei', 'zhuge_liang']);
+    const roster: Roster = { liu_bei: { level: 50, exp: 0, items: [] }, zhao_yun: { level: 50, exp: 0, items: [] } };
+    expect(defaultDeploy('c0_s0_b5', ['guan_yu', 'guan_yu', 'liu_bei', 'zhao_yun'], roster)).toEqual(['guan_yu', 'zhang_fei', 'liu_bei']);
+  });
+});
+
 /** 带记录的剧情推进：武将加入/离队/升级都照做，好在走完之后查结果。
  *  rand 决定每次选择怎么答；返回走过的战斗与最终停在哪。 */
 function walk(rand: () => number) {

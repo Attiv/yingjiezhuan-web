@@ -9,6 +9,7 @@ import { verifyCombatAnimation } from './combat-animation.mjs';
 import { verifyAttackRange } from './attack-range.mjs';
 import { verifyTrainerRecruit } from './trainer-recruit.mjs';
 import { verifySupport } from './support.mjs';
+import { verifyCamp } from './camp.mjs';
 import { verifyBeihaiRoom, verifyRooms, verifyXuzhouRooms, verifyXuzhouSecondScene, verifyXuzhouReturnRooms, verifyXiaopeiReturnRooms, verifyBranchStageSave, verifyImportedStories, verifyLubuEnvoyRooms, verifyXuchangRoom, verifyGenericGroupRoom, verifyDepartureRoom, verifyChoiceRoom, verifyXuShuRooms, verifyActionRoomPause, verifyMergedTailRoom, verifyLongChoiceRoom, verifyBranchOptionRooms } from './story-rooms.mjs';
 
 const BASE = process.env.BASE ?? 'http://127.0.0.1:5273';
@@ -1620,5 +1621,9 @@ await step('修改器复制武将：营地编成、战场登场、独立成长�
   assert.match(await verifyTrainerRecruit(page, BASE), /保持不变/);
 });
 assert.deepEqual(errors, [], '复制武将后浏览器控制台不应有报错');
+await step('默认出战优先高等级，长名单操作保留滚动位置', async () => {
+  assert.match(await verifyCamp(page, BASE), /保持滚动位置/);
+});
+assert.deepEqual(errors, [], '营地操作后浏览器控制台不应有报错');
 console.log(`\n全部 ${steps.length} 项通过，截图在 ${SHOTS}`);
 await browser.close();

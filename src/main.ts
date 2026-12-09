@@ -793,7 +793,7 @@ async function roomTalk(who: number) {
       if (i === 0) {
         await roomSteps(entry.after ?? []);
         if (run !== storyRun) return;
-        if (!story.deploy.length) story.deploy = defaultDeploy(info!.room!.battle, story.party);
+        if (!story.deploy.length) story.deploy = defaultDeploy(info!.room!.battle, story.party, story.roster);
         roomDone?.();
       }
     }
@@ -1031,7 +1031,7 @@ function camp(step: Extract<Shown, { t: 'camp' }>, returnToRoom = false, shopOnl
   const lv = lvOf(step.battle);
   if (!lv && !shopOnly) throw new Error(`营地指向的关卡 ${step.battle} 没有数据`);
   let party = story.party.filter((id) => officers[id]);
-  if (!shopOnly && !story.deploy.length) story.deploy = defaultDeploy(step.battle, party);
+  if (!shopOnly && !story.deploy.length) story.deploy = defaultDeploy(step.battle, party, story.roster);
   const required = lv?.deploy?.required ?? [];
   const forbidden = lv?.deploy?.forbidden ?? [];
   const max = lv?.deploy?.max ?? party.length;
@@ -1089,8 +1089,8 @@ function camp(step: Extract<Shown, { t: 'camp' }>, returnToRoom = false, shopOnl
     `<button class="btn" data-buy="${id}"${story.gold < (priceOf(id) ?? 100) ? ' disabled' : ''}>${priceOf(id) ?? 100} 金</button></div>`).join('');
   const render = () => {
     party = story.party.filter((id) => officers[id]);
-    // 重画时留住滚动位置：营地比一屏高，买完东西跳回顶部会让人找不着刚才那一行
-    const top = el.scrollTop;
+    // 真正滚动的是营地卡片，重建卡片前保存位置。
+    const top = el.querySelector<HTMLElement>('.camp')?.scrollTop ?? 0;
     el.className = '';
     el.innerHTML = `<div class="card camp"><h1 style="font-size:24px;line-height:30px">${esc(step.title)}</h1>` +
       `<p class="sub">軍資 ${story.gold} 金${shopOnly ? '' : `　出征 ${story.deploy.length}/${max} 名`}</p>` +
@@ -1100,7 +1100,7 @@ function camp(step: Extract<Shown, { t: 'camp' }>, returnToRoom = false, shopOnl
       `<div class="row end"><button class="btn" data-go="camp-save">存檔</button>` +
       `<button class="btn" data-go="camp-go"${story.deploy.length || returnToRoom ? '' : ' disabled'}>${returnToRoom ? '返回' : '出陣'}</button></div>`;
     el.hidden = false;
-    el.scrollTop = top;
+    el.querySelector<HTMLElement>('.camp')!.scrollTop = top;
     // 焦点给出陣，但不让它把卡片滚到底
     (el.querySelector('[data-go="camp-go"]') as HTMLElement | null)?.focus({ preventScroll: true });
   };
@@ -1249,8 +1249,7 @@ function select(u: Unit) {
   renderTurn();
 }
 
-/** 指令菜单：攻击 / 策略 / 道具 / 待命。只在菜单里列出现在真能用的东西，
- * 目标离开了范围或策略值不够的条目就不占地方（武将栏里仍能看到已学会的全部策略）。 */
+/** 指令菜单保留全部已学策略，当前无法施放的条目置灰禁用。 */
 function openCommand() {
   const u = sel!;
   mode = 'menu';
@@ -1259,15 +1258,14 @@ function openCommand() {
   const foes = attackTargets(b, u);
   const range = rangeCells(b, u.x, u.y, TB.range[u.cls]);
   scene.mark(cellsOf(foes), 'attack', { cells: range, kind: 'attack' });
-  const casts = knownStrategies(u).flatMap((id) => {
+  const casts = knownStrategies(u).map((id) => {
     const ts = castTargets(b, u, id);
-    if (!ts.length) return [];
     const spec = strategySpec(id);
     // 群体策略不用选目标，直接对周围友军施放
     const run = spec?.area === 'all_in_range'
       ? () => act(doCastAll(b, u.slot, id))
       : () => aim(ts, spec?.target === 'ally' ? 'aid' : 'attack', (t) => doCast(b, u.slot, id, t.slot));
-    return [{ label: `${strategyName(id)}　${spec?.mp ?? 0}`, on: run }];
+    return { label: `${strategyName(id)}　${spec?.mp ?? 0}`, on: ts.length ? run : undefined };
   });
   const bag = u.items.map((id) => {
     const st = strategySpec(specOf(id)?.strategyId ?? -1);
@@ -1758,7 +1756,7 @@ function rememberWebDavSettings() {
 }
 function webDavError(error: unknown): string {
   const message = error instanceof Error ? error.message : '未知错误。';
-  return error instanceof TypeError && !window.__yjzAndroidApp
+  return error instanceof TypeError && !window.__yjzAndroidApp && !window.DesktopWebDav
     ? `${message} 网页端请确认 WebDAV 服务器已允许当前网站跨域访问（CORS）。`
     : message;
 }
@@ -2255,7 +2253,7 @@ function openGuide(levelId?: string) {
 function showBrief(levelId: string) {
   mode = 'over';
   const lv = lvOf(levelId)!;
-  const deploy = story.deploy.length ? story.deploy : defaultDeploy(levelId, story.party);
+  const deploy = story.deploy.length ? story.deploy : defaultDeploy(levelId, story.party, story.roster);
   const who = deploy.map((id) => officers[id]?.name ?? id).join('、') || '—';
   const lose = '主將撤退，或超過回合上限';
   // 敌情：开战就在场的敌军有几队、主将是谁（增援组不算在里面）
@@ -2275,7 +2273,7 @@ function showBrief(levelId: string) {
 function showDeploy(levelId: string) {
   mode = 'over';
   const lv = lvOf(levelId)!;
-  const order = [...(story.deploy.length ? story.deploy : defaultDeploy(levelId, story.party))];
+  const order = [...(story.deploy.length ? story.deploy : defaultDeploy(levelId, story.party, story.roster))];
   const slots = lv.deploy?.slots ?? [];
   const placed: Record<string, [number, number]> = {};
   const el = $('screen');
@@ -2407,7 +2405,7 @@ function begin(d: Battle | null, slots?: Record<string, [number, number]>) {
   else {
     if (!step) throw new Error('流程没有停在战斗上');
     const lv = lvOf(step.level)!;
-    const deploy = story.deploy.length ? story.deploy : defaultDeploy(step.level, story.party);
+    const deploy = story.deploy.length ? story.deploy : defaultDeploy(step.level, story.party, story.roster);
     ({ b, evs } = newBattle(lv, SEED(), story.roster, { deploy, flags: story.flags, slots }));
   }
   const lv = levelOf(b);

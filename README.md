@@ -74,11 +74,20 @@ npm run test:desktop   # 先运行 npm run build；在本机 Electron 中检查�
 使用 Electron 的隔离窗口加载包内资源，网页端的 Service Worker 不在安装包内注册；存档保存在当前用户的应用数据目录。
 EXE 未做 Windows 代码签名，首次运行可能显示系统提示。可在 macOS 上交叉构建；Windows 实际启动需在 Windows 上验证。
 
+## macOS 离线安装包
+
+```bash
+pnpm mac                  # 构建 Apple 芯片（arm64）DMG，输出到 releases/macos/
+pnpm test:desktop:webdav   # 验证主进程 WebDAV、无 CORS 的 HTTPS 服务与请求边界
+```
+
+打开 `releases/macos/yingjiezhuan-<版本>-macos-arm64.dmg`，将 `Yingjiezhuan.app` 拖入「应用程序」后启动，要求 Apple 芯片与 macOS 13 或以上。游戏资源全部在包内，存档保存在当前用户的应用数据目录；网页与桌面版可通过导入／导出或 WebDAV 迁移存档。安装包使用本地临时签名（ad-hoc），未做 Apple 开发者签名和公证；首次运行可能需要在「系统设置 → 隐私与安全性」中允许打开。
+
 ## 支持与 WebDAV
 
 标题页和战场系统菜单的「支持」窗口包含「打赏作者」和 [项目源码](https://github.com/Attiv/yingjiezhuan-web)。将真实微信／支付宝收款码分别放到 `src/assets/support/wechat.png`、`src/assets/support/alipay.png` 后重新构建，即可显示并保存图片；也支持 JPG、JPEG 和 WebP。只放一张就只显示对应方式，未配置时显示准备中。详见 [收款码说明](src/assets/support/README.md)。
 
-「更多」中的 WebDAV 同步需填写 HTTPS 目录地址及账号；密码只保留到关闭窗口。上传会覆盖云端同名存档，下载会在确认后替换本机存档。网页端的 WebDAV 服务还需允许当前站点跨域请求（CORS）；APK 通过原生 HTTPS 请求连接，不受浏览器 CORS 限制。上传与下载的是当前剧本加密存档，独立剧情各自使用不同文件名。
+「更多」中的 WebDAV 同步需填写 HTTPS 目录地址及账号；密码只保留到关闭窗口。上传会覆盖云端同名存档，下载会在确认后替换本机存档。网页端的 WebDAV 服务还需允许当前站点跨域请求（CORS）；APK 通过原生 HTTPS 请求连接，Windows／macOS 桌面版由 Electron 主进程发送 HTTPS 请求，均不受浏览器 CORS 限制。桌面版请求在 30 秒后超时，不跟随重定向，并保留 HTTPS 证书校验和 10 MB 存档大小限制。上传与下载的是当前剧本加密存档，独立剧情各自使用不同文件名。
 
 浏览器脚本用 `~/.cache/ms-playwright` 里的 Chromium；换别的浏览器设环境变量 `CHROME=/path/to/chrome`。
 
@@ -111,7 +120,7 @@ EXE 未做 Windows 代码签名，首次运行可能显示系统提示。可在 
   整条移动路线共用时钟逐帧插值，不在半格和格点暂停；原版棋子仍用两张步行姿势。
   攻击、反击和单体施策会面向所选目标，结束后保留方向；同列目标保持已有左右朝向。
   站着不动的部队会像原版那样轻轻起伏（待机呼吸）。
-- 移动后弹出指令菜单：攻击、策略、道具、待命。策略菜单按射程与策略值列出当前真能用的条目，
+- 移动后弹出指令菜单：攻击、策略、道具、待命。策略菜单列出全部已学策略，无目标或策略值不足的条目置灰且不可点击，
   群体策略（大援助、大激励…）直接对周围友军施放；火龍書、爆彈这类道具也走同一套策略结算。
 - 右键或 Esc：取消。在指令菜单里取消会退回原位，移动作废。
 - 点敌军或友军：查看状态、移动范围和移动后能攻击到的范围。
