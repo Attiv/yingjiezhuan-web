@@ -2,11 +2,13 @@
 // 先启动开发服务器（npm run dev -- --port 5273），再运行：node tests/e2e.mjs
 // 截图写入 docs/screenshots/。读状态用的 window.__yjz 只在开发模式存在。
 import assert from 'node:assert/strict';
+import { boardPoint } from './board-point.mjs';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { open } from '../tools/browser.mjs';
 import { verifyCamera } from './camera.mjs';
 import { verifyCombatAnimation } from './combat-animation.mjs';
 import { verifyAttackRange } from './attack-range.mjs';
+import { verifyCombatMode } from './combat-mode.mjs';
 import { verifyTrainerRecruit } from './trainer-recruit.mjs';
 import { verifySupport } from './support.mjs';
 import { verifyCamp } from './camp.mjs';
@@ -87,15 +89,7 @@ async function settle(answerYes = true) {
 
 /** 一格在屏幕上的中心坐标；顺便把镜头移过去（只是视角，不改战斗状态）。 */
 async function cellPoint(x, y) {
-  return page.evaluate(([cx, cy]) => {
-    const { scene } = window.__yjz;
-    scene.focus(cx, cy, true);
-    const cam = scene.cameras.main;
-    const r = document.querySelector('#map canvas').getBoundingClientRect();
-    const cell = 96; // 世界坐标一格 32×RES，手机视野不固定为13格。
-    const s = r.width / cam.width;
-    return { x: r.left + ((cx + 0.5) * cell - cam.scrollX) * s, y: r.top + ((cy + 0.5) * cell - cam.scrollY) * s };
-  }, [x, y]);
+  return boardPoint(page, x, y);
 }
 /** 点地图上的一格（先把镜头移过去，这只是视角，不改战斗状态）。 */
 async function clickCell(x, y, button = 'left') {
@@ -212,10 +206,14 @@ const { browser, page: p, errors } = await open(`${BASE}/`);
 page = p;
 // 主流程的文案断言沿用原版 DOS 繁体；默认简体与简繁切换放到最后一项单独验证。
 await page.waitForSelector('#stage');
-await page.evaluate(() => localStorage.setItem('yjz.script', 'hant'));
+await page.evaluate(() => {
+  localStorage.setItem('yjz.script', 'hant');
+  localStorage.removeItem('yjz.battle-mode');
+  localStorage.removeItem('yjz.combat-mode');
+});
 await page.reload();
 
-await step('标题画面：原版标题图、繁体菜单，没存档时「讀取存檔」是灰的', async () => {
+await step('标题画面：原版标题图、繁体菜单、单一模式选择、整套切换与重载持久化', async () => {
   await page.waitForSelector('[data-go="start"]');
   assert.match(await page.textContent('#screen h1'), /三國志英傑傳/);
   assert.match(await page.textContent('#screen'), /PC DOS 繁體中文版/);
@@ -223,6 +221,22 @@ await step('标题画面：原版标题图、繁体菜单，没存档时「讀�
   assert.equal(await page.isDisabled('[data-go="load"]'), true, '没有存档时读档应不可点');
   await page.waitForFunction(() => !!window.__yjz, null, { timeout: 30000 });
   assert.equal(await page.evaluate(() => window.__yjz.bgm), 'title', '标题应播原版标题曲');
+  const state = () => page.evaluate(() => [window.__yjz.combatMode, window.__yjz.battlePresentation, localStorage.getItem('yjz.combat-mode')]);
+  assert.deepEqual(await state(), ['normal', 'cutin', null]);
+  assert.equal(await page.locator('#screen [data-open-mode]').textContent(), '模式');
+  assert.equal(await page.locator('#screen [data-battle-style]').count(), 0);
+  await page.click('#screen [data-open-mode]');
+  assert.equal(await page.getAttribute('[data-mode-choice=normal]', 'aria-pressed'), 'true');
+  await page.click('[data-mode-choice=special]');
+  assert.deepEqual(await state(), ['special', 'grid', 'special']);
+  await page.reload();
+  await page.waitForFunction(() => window.__yjz?.battlePresentation === 'grid');
+  assert.deepEqual(await state(), ['special', 'grid', 'special']);
+  await page.click('#screen [data-open-mode]');
+  assert.equal(await page.getAttribute('[data-mode-choice=special]', 'aria-pressed'), 'true');
+  await page.click('[data-mode-choice=normal]');
+  assert.deepEqual(await state(), ['normal', 'cutin', 'normal']);
+  assert.equal(await page.locator('#mode-picker').isVisible(), false);
   await shot('01-title');
 });
 
@@ -521,10 +535,12 @@ await step('战前说明 → 部隊配置：自己摆位，開始后按所摆位
   const frames = await page.evaluate(([a, b2]) => ({
     liu: Number(window.__yjz.scene.tokens.get(a).frame.name),
     guan: Number(window.__yjz.scene.tokens.get(b2).frame.name),
+    guanTexture: window.__yjz.scene.tokens.get(b2).texture.key,
   }), [liuSlot, g.slot]);
   // 待机会在站立 / 迈步两帧间切换，所以只看列号（47 帧一行）
   assert.equal(frames.liu % 47, 38, `刘备应取第 39 列旗步兵，实际帧 ${frames.liu}`);
-  assert.equal(frames.guan % 47, g.cls * 2, '其他武将仍按兵种取帧');
+  if (frames.guanTexture === 'actor:caocao/guan-yu-horse') assert.ok(frames.guan >= 0 && frames.guan < 32, '关羽用本人四向骑将图');
+  else assert.equal(frames.guan % 47, g.cls * 2, '缺本机包时关羽继续使用原版兵种帧');
   await step('战场拖动与小地图：短按保留点选，拖动无误触，点击/拖框可定位且不越界', async () => {
     const before = await page.evaluate(() => {
       const s = window.__yjz.scene;
@@ -610,6 +626,10 @@ await step('自动行动镜头：友军与敌军逐格跟随、瞬时终点、�
 
 await step('战斗特写人数：按交手前兵力每600一档、最多5人，命中与击破不在本次减员', async () => {
   await verifyCombatAnimation(page);
+});
+
+await step('战斗规则模式：真实点击攻击验证必定反击、射程、存读档兼容和独立偏好', async () => {
+  await verifyCombatMode(page);
 });
 
 await step('攻击范围：菜单与选目标显示完整射程，保留弓兵盲区，敌军也能查看攻击覆盖', async () => {
@@ -812,16 +832,20 @@ await step('选中关羽：蓝格能走、橙格能打到，站着的部队会�
     window.__walkShot = null;
     window.__shotBusy = false;
     window.__shotTries = 0;
+    const phase = img => {
+      const f = Number(img.frame.name);
+      return img.texture.key.startsWith('actor:caocao/') ? f % 8 : (f >= 47 && f < 94 ? 2 : 0);
+    };
     window.__walkTimer = setInterval(() => {
       const img = sc.tokens.get(slot);
-      const f = Number(img.frame.name);
+      const f = phase(img);
       window.__walkSeen.push(f);
-      if (window.__walkShot || window.__shotBusy || window.__shotTries > 40 || f < 47 || f >= 94) return;
+      if (window.__walkShot || window.__shotBusy || window.__shotTries > 40 || f < 2) return;
       window.__shotBusy = true;
       window.__shotTries++;
       sc.game.renderer.snapshot((im) => {
         window.__shotBusy = false;
-        if (Number(sc.tokens.get(slot).frame.name) >= 47) window.__walkShot = im.src;
+        if (phase(sc.tokens.get(slot)) >= 2) window.__walkShot = im.src;
       });
     }, 12);
   }, guan.slot);
@@ -838,10 +862,8 @@ await step('选中关羽：蓝格能走、橙格能打到，站着的部队会�
   assert.ok(walk.png, '应抓到棋子迈步中的一帧');
   writeFileSync(`${SHOTS}25-walking.png`, Buffer.from(walk.png.split(',')[1], 'base64'));
   assert.ok(walk.complete, '棋子图集包含47列×4组动作，紧凑排布末行允许留空');
-  const standing = guan.cls * 2;
-  assert.ok(walk.frames.includes(standing), `出现站立帧 ${standing}`);
-  assert.ok(walk.frames.includes(standing + 47), `出现行走帧 ${standing + 47}`);
-  assert.ok(walk.frames.filter((f) => f === standing + 47).length >= 2, '行走帧反复出现（两帧交替）');
+  assert.ok(walk.frames.some(f => f === 0 || f === 1), '出现待机或归中帧');
+  assert.ok(walk.frames.filter(f => f >= 2 && f <= 3).length >= 2, '出现连续真实迈步帧');
   assert.equal(await mode(), 'menu');
   assert.deepEqual([(await unit('關羽')).x, (await unit('關羽')).y], plan.to);
   await shot('05-command-menu');
@@ -883,7 +905,8 @@ await step('移动连续插值、逐格转向并逐步发声：不在半格和�
     const s = sc.tokens.get(u.slot);
     const speed = sc.speed;
     const samples = [];
-    const sample = () => samples.push({ x: s.x, y: s.y, left: s.flipX, scale: s.scaleX });
+    const sample = () => samples.push({ x: s.x, y: s.y,
+      left: s.texture.key.startsWith('actor:caocao/') ? Math.floor(Number(s.frame.name) / 8) === 1 : s.flipX, scale: s.scaleX });
     sc.events.on('postupdate', sample);
     sc.speed = 0.8;
     const before = window.__yjz.sfx().filter((k) => k === 'step').length;
@@ -892,14 +915,14 @@ await step('移动连续插值、逐格转向并逐步发声：不在半格和�
       const changes = samples.slice(1).map((p, i) => ({ dx: p.x - samples[i].x, dy: p.y - samples[i].y, left: p.left }));
       const moved = (p) => Math.hypot(p.dx, p.dy) > 0.01;
       const moving = changes.slice(changes.findIndex(moved), changes.findLastIndex(moved) + 1);
-      return { directions: changes.filter((p) => Math.abs(p.dx) > 0.01), frames: moving.length,
+      return { directions: changes.filter((p) => Math.abs(p.dx) > 0.01 && Math.abs(p.dy) <= 0.01), frames: moving.length,
         pauses: moving.filter((p) => !moved(p)).length, scales: [...new Set(samples.map((p) => p.scale))],
         sounds: window.__yjz.sfx().filter((k) => k === 'step').length - before };
     } finally { sc.events.off('postupdate', sample); sc.speed = speed; sc.sync(); }
   });
   assert.equal(r.sounds, 4, '移动四格启动四次脚步声');
   assert.ok(r.directions.some((d) => d.dx < 0) && r.directions.some((d) => d.dx > 0));
-  assert.ok(r.directions.every((d) => d.left === (d.dx < 0)), '每个水平位移必须与图像朝向一致');
+  assert.ok(r.directions.every((d) => d.left === (d.dx < 0)), '在没有跨越拐角的水平位移中，图像必须面向行进方向');
   assert.ok(r.frames > 10, '必须采集到真实的中间移动帧');
   assert.equal(r.pauses, 0, '路线中途不能因为切换半格动画而空等一帧');
   assert.deepEqual(r.scales, [1], '移动保留棋子原始比例');
@@ -980,7 +1003,12 @@ await step('战斗特写：待机 60 帧呼吸、出手 60 帧、受击 30 帧�
       return originalPlay(ev, () => {
         window.__impactSounds.push(hitSounds() - before);
         const a = sc.b.units.find((u) => u.slot === ev.a), d = sc.b.units.find((u) => u.slot === ev.d);
-        if (a.x !== d.x) window.__hitFacings.push({ left: sc.tokens.get(ev.a).flipX, expected: d.x < a.x });
+        if (a.x !== d.x) {
+          const token = sc.tokens.get(ev.a);
+          const imported = token.texture.key.startsWith('actor:caocao/');
+          if (!imported || Math.abs(d.x - a.x) >= Math.abs(d.y - a.y))
+            window.__hitFacings.push({ left: imported ? Math.floor(Number(token.frame.name) / 8) === 1 : token.flipX, expected: d.x < a.x });
+        }
         onImpact?.();
       }, onActionEnd);
     };

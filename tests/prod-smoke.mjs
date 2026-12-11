@@ -2,10 +2,14 @@
 // 生产包里没有调试钩子，所以这里只用画面上看得见的东西判断。
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 
 export async function verifyProduction(page, base = 'http://127.0.0.1:5274') {
 const exists = selector => page.evaluate(s => !!document.querySelector(s), selector);
 const text = selector => page.evaluate(s => document.querySelector(s)?.textContent ?? '', selector);
+// 固定待机姿态；下面比较的是完整游戏实际画布，不读取生产环境的调试对象。
+await page.emulateMedia({ reducedMotion: 'reduce' });
 await page.goto(`${base}/?seed=3`);
 await page.waitForSelector('[data-go="start"]');
 const pwa = await page.evaluate(async () => {
@@ -90,6 +94,35 @@ assert.match(await text('#log'), /目标：一、殲滅華雄/);
 const autoStart = await page.evaluate(() => localStorage.getItem('yjz.autosave.v1'));
 assert.ok(autoStart?.startsWith('YJZENC1:'), '生产版自动档应以 AES-GCM 密文保存');
 
+// 用汜水关真正可操作的系统菜单来回切，比较同一场面的实际屏幕像素（没有 __yjz、没重载）。
+const pictures = process.env.MODE_SHOTS;
+if (pictures) mkdirSync(pictures, { recursive: true });
+const selectMode = async (mode, shot) => {
+  await page.click('#sys [data-open-mode]');
+  await page.click(`#mode-picker [data-mode-choice="${mode}"]`);
+  await page.waitForSelector('#mode-picker', { state: 'hidden' });
+  await page.locator('#turn').hover(); // 不把指针停在地图左上角的卷屏热区。
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  assert.equal(await text('#turn'), originalTurn, '原战场回合不变');
+  assert.equal(await page.evaluate(() => localStorage.getItem('yjz.autosave.v1')), autoStart, '没有重开或重写自动档');
+  return await page.locator('#map canvas').screenshot(pictures ? { path: join(pictures, shot + '.png') } : {});
+};
+const originalTurn = await text('#turn');
+const normal = await selectMode('normal', 'normal'), special = await selectMode('special', 'special');
+const restored = await selectMode('normal', 'normal-restored');
+const diff = await page.evaluate(async (images) => {
+  const [a,b,c] = await Promise.all(images.map(async (image) => {
+    const img = await createImageBitmap(await (await fetch('data:image/png;base64,' + image)).blob());
+    const ctx = new OffscreenCanvas(img.width,img.height).getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    return new Uint32Array(ctx.getImageData(0,0,img.width,img.height).data.buffer);
+  }));
+  return [b,c].map(frame => a.reduce((num,p,i) => num + (p !== frame[i]),0));
+}, [normal,special,restored].map(img=>img.toString('base64')));
+if (process.env.REQUIRE_LOCAL_CAOCAO) assert.ok(diff[0] > 300, '本机人物包必须改变实际地图像素，不只是改菜单');
+assert.equal(diff[1], 0, '切回正常即逐像素复原，不能残留曹操传造型或脚标');
+console.log('汜水关实画正常 → 特殊 → 正常：', diff[0], '像素变化，切回后', diff[1], '像素差异');
+
 // 结束回合：先确认（还有部队没行动），敌军行动完进入第 2 回合
 await page.click('#sys button:has-text("回合结束")');
 if (await exists('#talk .ask')) await page.click('#talk .ask button:first-child');
@@ -100,7 +133,7 @@ await page.waitForFunction((previous) => {
 const autoNext = await page.evaluate(() => localStorage.getItem('yjz.autosave.v1'));
 assert.ok(autoNext?.startsWith('YJZENC1:'), '新回合自动档应继续以密文保存');
 assert.notEqual(autoNext, autoStart, '新回合应更新随机向量和密文');
-await page.screenshot({ path: new URL('../docs/screenshots/13-production-build.png', import.meta.url).pathname });
+await page.screenshot({ path: process.env.PROD_SHOT ?? new URL('../docs/screenshots/13-production-build.png', import.meta.url).pathname });
 
 // 生产包里 21 个音效都在（运行时不依赖开发态调试对象）
 const keys = ['cursor', 'confirm', 'cancel', 'error', 'step', 'hit', 'hit_heavy', 'arrow', 'fire', 'water', 'rock',

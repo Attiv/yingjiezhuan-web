@@ -1,15 +1,10 @@
 import assert from 'node:assert/strict';
+import { boardPoint } from './board-point.mjs';
 
 export async function verifyAttackRange(page) {
   const checks = [];
   const clickCell = async (x, y) => {
-    const point = await page.evaluate(async ([x, y]) => {
-      const { scene } = window.__yjz;
-      await scene.focus(x, y, true);
-      const r = scene.game.canvas.getBoundingClientRect(), c = scene.cameras.main;
-      return { x: r.left + ((x + .5) * 96 - c.scrollX) * r.width / c.width,
-        y: r.top + ((y + .5) * 96 - c.scrollY) * r.height / c.height };
-    }, [x, y]);
+    const point = await boardPoint(page, x, y);
     await page.mouse.click(point.x, point.y);
   };
   const fixture = async (cls, moved = false) => page.evaluate(async ([cls, moved]) => {

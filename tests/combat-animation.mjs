@@ -5,12 +5,35 @@ import { pathToFileURL } from 'node:url';
 export async function verifyCombatAnimation(page) {
   return page.evaluate(async () => {
     const { scene } = window.__yjz;
+    const styleButton = document.querySelector('#sys [data-open-mode]');
+    if (!(styleButton instanceof HTMLButtonElement)) throw new Error('找不到系统菜单中的模式按钮');
+    const setPresentation = presentation => {
+      const choice = presentation === 'grid' ? 'special' : 'normal';
+      b.combatMode = choice; // isolated scene fixture; the real menu updates the active battle
+      const disabled = styleButton.disabled;
+      styleButton.disabled = false;
+      try {
+        styleButton.click();
+        document.querySelector(`#mode-picker [data-mode-choice=${choice}]`).click();
+      } finally { styleButton.disabled = disabled; }
+      scene.refreshBattleSprites();
+    };
     const cam = scene.cameras.main;
-    const saved = { b: scene.b, speed: scene.speed, follow: scene.isCameraFollowEnabled(), canPan: scene.canPan, scroll: [cam.scrollX, cam.scrollY] };
+    const saved = {
+      b: scene.b,
+      speed: scene.speed,
+      presentation: window.__yjz.battlePresentation,
+      storedPresentation: localStorage.getItem('yjz.battle-mode'),
+      storedMode: localStorage.getItem('yjz.combat-mode'),
+      follow: scene.isCameraFollowEnabled(),
+      canPan: scene.canPan,
+      scroll: [cam.scrollX, cam.scrollY],
+    };
     const b = structuredClone(scene.b);
     b.units = [0, 15].map((slot, i) => ({ ...b.units[0], slot, x: 5 + i, y: 5, on: true }));
     const checks = [];
     try {
+      setPresentation('cutin');
       scene.canPan = () => false;
       await scene.setBattle(b);
       scene.setAnimSpeed(0.15);
@@ -95,15 +118,150 @@ export async function verifyCombatAnimation(page) {
         }
         checks.push(`${label}：${cls >= 3 && cls <= 5 ? '保持距离射击' : '攻击方进身交锋'}，命中与清理正常`);
       }
-      scene.setAnimSpeed(0);
-      let impacts = 0;
-      await scene.play({ t: 'hit', a: 0, d: 15, dmg: 1, morale: 0, counter: false }, () => { impacts++; });
-      if (impacts !== 1 || scene.children.list.some(child => child.type === 'Container' && child.depth === 20))
-        throw new Error('减少动态效果时必须跳过特写并且只结算一次命中');
-      checks.push('减少动态效果：跳过行进特写，命中一次');
+      setPresentation('grid');
+      b.units[0].cls = 0;
+      b.units[1].cls = 0;
+      await scene.setBattle(b);
+      scene.setAnimSpeed(0.35);
+      const clash = document.querySelector('#clash');
+      const duel = document.querySelector('#duel');
+      if (!(clash instanceof HTMLElement) || !(duel instanceof HTMLElement)) throw new Error('找不到战斗对阵层');
+      for (const { a, d, counter, cls, label, moves, key, direction = [1, 0], shot, defenderCls = 0 } of [
+        { a: 0, d: 15, counter: false, cls: 0, label: '格子攻击', moves: true },
+        { a: 0, d: 15, counter: false, cls: 3, label: '格子弓箭', moves: false, direction: [2, 0], shot: 'arrow' },
+        { a: 15, d: 0, counter: true, cls: 0, label: '格子反击', moves: true },
+        { a: 15, d: 0, counter: true, cls: 4, label: '格子弩矢反击', moves: false, direction: [2, 1], shot: 'bolt' },
+        { a: 0, d: 15, counter: false, cls: 5, label: '格子投石车', moves: false, direction: [0, 3], shot: 'stone' },
+        { a: 0, d: 15, counter: false, cls: 3, defenderCls: 17, label: '弓兵对无受击图集的民众', moves: false, direction: [2, 0], shot: 'arrow' },
+        { a: 0, d: 15, counter: false, cls: 6, label: '关羽向下纵列交锋', moves: true, key: 'guan_yu', direction: [0, 1] },
+        { a: 15, d: 0, counter: true, cls: 7, label: '张飞骑兵横向反击', moves: true, key: 'zhang_fei' },
+        { a: 0, d: 15, counter: false, cls: 8, label: '吕布骑兵向上交锋', moves: true, key: 'lu_bu', direction: [0, -1] },
+      ]) {
+        for (const [i, u] of b.units.entries()) Object.assign(u, {
+          key: 'test-soldier', name: '士兵', cls: 0, x: 5 + i * direction[0], y: 5 + i * direction[1], facingLeft: i === 0,
+        });
+        const attacker = b.units.find(u => u.slot === a);
+        Object.assign(attacker, { cls, key: key ?? 'test-soldier' });
+        const defender = b.units.find(u => u.slot === d);
+        defender.cls = defenderCls;
+        const hpBefore = defender.hp;
+        defender.hp -= 1;
+        await scene.setBattle(b);
+        scene.hp.set(d, hpBefore);
+        const token = slot => scene.tokens.get(slot);
+        const tokenState = s => ({ x: s.x, y: s.y, texture: s.texture.key, frame: s.frame.name,
+          flipX: s.flipX, depth: s.depth, visible: s.visible, scaleX: s.scaleX, scaleY: s.scaleY, angle: s.angle });
+        const start = [token(a).x, token(d).x];
+        const dy = token(d).y - token(a).y, dx = token(d).x - token(a).x;
+        const attSpec = scene.gridActorOf(attacker, defender);
+        const defSpec = scene.gridActorOf(defender, attacker);
+        if (key && token(a).texture.key !== `actor:${attSpec.sheet}`) throw new Error(`${label}待机还在用通用骑兵`);
+        const flight = () => scene.children.list.find(child => child.name?.startsWith('grid-flight:'));
+        const ballistics = [];
+        let hitFlight, prematureDamage = false;
+        const actor = slot => scene.children.list.find(child => child.name === `grid-actor:${slot}`);
+        const sample = slot => {
+          const s = actor(slot);
+          return s && { x: s.x, y: s.y, width: s.displayWidth, height: s.displayHeight,
+            texture: s.texture.key, frame: Number(s.frame.name), index: s.anims.currentFrame?.index,
+            anim: s.anims.currentAnim?.key, flipX: s.flipX };
+        };
+        let impacts = 0, visibleOverlay = false, visibleToken = false, atImpact, hiddenTokens, endState;
+        const samples = [];
+        const record = () => {
+          const state = [sample(a), sample(d)];
+          if (!impacts && scene.hpOf(d) !== hpBefore) prematureDamage = true;
+          const f = flight();
+          if (f?.visible) ballistics.push([f.name, f.x, f.y]);
+          if (state.every(Boolean)) {
+            samples.push(state);
+            hiddenTokens ??= [token(a), token(d)].map(s => ({ ...tokenState(s), visible: true }));
+            visibleToken ||= token(a).visible || token(d).visible;
+          }
+          visibleOverlay ||= !clash.hidden || !duel.hidden || scene.children.list.some(child => child.type === 'Container' && child.depth === 20);
+        };
+        const originalPlay = scene.play;
+        scene.play = function (ev, onImpact, onActionEnd) {
+          return originalPlay.call(this, ev, () => {
+            if (ev.t === 'hit') {
+              const f = flight();
+              hitFlight = f?.visible && [f.x, f.y];
+              impacts++; atImpact = [sample(a), sample(d)];
+            }
+            onImpact?.();
+          }, () => {
+            endState = [tokenState(token(a)), tokenState(token(d))];
+            if (actor(a) || actor(d)) throw new Error(`${label}结束回调前必须清理格子演员`);
+            onActionEnd?.();
+          });
+        };
+        scene.events.on('postupdate', record);
+        let playback;
+        try {
+          playback = window.__yjz.present([{ t: 'hit', a, d, dmg: 1, morale: 0, counter }]);
+          visibleOverlay ||= !clash.hidden || !duel.hidden || scene.children.list.some(child => child.type === 'Container' && child.depth === 20);
+          await playback;
+        } finally {
+          scene.events.off('postupdate', record);
+          scene.play = originalPlay;
+        }
+        if (impacts !== 1 || scene.hpOf(d) !== hpBefore - 1) throw new Error(`${label}必须只命中一次并扣除对应兵力`);
+        if (visibleOverlay || scene.children.list.some(child => child.type === 'Container' && child.depth === 20)) throw new Error(`${label}不能显示特写`);
+        if (prematureDamage) throw new Error(`${label}伤害显示早于命中帧`);
+        if (shot) {
+          if (ballistics.length < 2 || !ballistics.every(([name]) => name === 'grid-flight:' + shot)
+              || new Set(ballistics.map(p => p.slice(1).join('/'))).size < 2 || !hitFlight
+              || Math.hypot(hitFlight[0] - token(d).x, hitFlight[1] - token(d).y) > .01)
+            throw new Error(`${label}弹道必须移动并在命中帧抵达目标格`);
+        } else if (ballistics.length) throw new Error(`${label}近战不应发射弹道`);
+        if (flight()) throw new Error(`${label}残留弹道`);
+        const attacks = samples.filter(([s]) => s.anim === `${scene.actorAnim(attSpec)}:attack`);
+        if (new Set(attacks.map(([s]) => s.frame)).size < 2 || attacks.some(([s]) => !attSpec.anims.attack.frames.includes(s.frame)))
+          throw new Error(`${label}必须播放已登记图集的实际攻击帧`);
+        if (defSpec) {
+          if (!samples.some(([, s]) => s.anim === `${scene.actorAnim(defSpec)}:hurt` && defSpec.anims.hurt.frames.includes(s.frame)))
+            throw new Error(`${label}必须播放守方实际受击帧`);
+        } else if (!samples.every(([, s]) => s.texture === token(d).texture.key)
+            || !samples.some(([, s]) => Math.hypot(s.x - token(d).x, s.y - token(d).y) > 1))
+          throw new Error(`${label}无图守方应保留自己的棋子并作受击反馈`);
+        const impactIndex = attSpec.anims.attack.impact ?? attSpec.anims.attack.frames.length - 1;
+        if (atImpact?.[0]?.frame !== attSpec.anims.attack.frames[impactIndex] || (defSpec && atImpact?.[1]?.anim !== `${scene.actorAnim(defSpec)}:hurt`))
+          throw new Error(`${label}命中必须与攻击 impact 帧和守方受击同步`);
+        if (samples.some(state => state.some(s => Math.max(s.width, s.height) > 96.01))) throw new Error(`${label}演员尺寸必须适配单格`);
+        const face = (x, y) => x && Math.abs(x) >= Math.abs(y) ? (x < 0 ? 1 : 2) : y < 0 ? 3 : 0;
+        if (attSpec.localUrl ? (atImpact[0].flipX || Math.floor(atImpact[0].frame / 8) !== face(dx,dy))
+          : atImpact[0].flipX !== (dx ? dx < 0 : attacker.facingLeft)) throw new Error(`${label}攻击者没面向对手`);
+        if (defSpec?.localUrl ? (atImpact[1].flipX || Math.floor(atImpact[1].frame / 8) !== face(-dx,-dy))
+          : atImpact[1].flipX !== (dx ? dx > 0 : defender.facingLeft)) throw new Error(`${label}防守者没面向对手`);
+        const approached = attacks.some(([s]) => ((s.x - start[0]) * dx + (s.y - token(a).y) * dy) / Math.hypot(dx, dy) > 1);
+        if (approached !== moves || (!moves && samples.some(([s]) => Math.hypot(s.x - start[0], s.y - token(a).y) > 0.1)))
+          throw new Error(moves ? `${label}必须在格子上进身` : `${label}必须保持射击距离`);
+        if (visibleToken || JSON.stringify(endState) !== JSON.stringify(hiddenTokens)) throw new Error(`${label}演出时应隐藏地图棋子，结束恢复位置、贴图帧、朝向、深度和尺寸`);
+        if (Math.abs(token(a).x - start[0]) > 0.1 || Math.abs(token(d).x - start[1]) > 0.1 || actor(a) || actor(d)) throw new Error(`${label}结束后必须回到原格并清理演员`);
+        checks.push(`${label}：${defSpec ? '实际攻击/受击帧' : '攻击帧与原棋子受击后撤'}、impact 同步、单格尺寸与完整复位正常`);
+      }
+      checks.push('格子模式：present 攻击、远程攻击与两种反击均绕过 DOM 对阵层');
+      for (const mode of ['cutin', 'grid']) {
+        setPresentation(mode);
+        scene.setAnimSpeed(0);
+        const tokens = [scene.tokens.get(0), scene.tokens.get(15)];
+        const before = tokens.map(s => [s.x, s.y, s.texture.key, s.frame.name, s.flipX, s.depth, s.visible]);
+        let impacts = 0;
+        await scene.play({ t: 'hit', a: 0, d: 15, dmg: 1, morale: 0, counter: true }, () => { impacts++; });
+        if (impacts !== 1 || scene.children.list.some(child => child.name?.startsWith('grid-actor:') || (child.type === 'Container' && child.depth === 20)))
+          throw new Error(`${mode}减少动态效果时必须跳过演员并且只结算一次命中`);
+        const after = tokens.map(s => [s.x, s.y, s.texture.key, s.frame.name, s.flipX, s.depth, s.visible]);
+        if (JSON.stringify(before) !== JSON.stringify(after)) throw new Error(`${mode}减少动态效果时棋子必须保持原状态`);
+        checks.push(`${mode}减少动态效果：跳过演员，命中一次并保留棋子状态`);
+      }
       return checks;
     } finally {
       scene.setAnimSpeed(saved.speed);
+      setPresentation(saved.presentation);
+      if (saved.storedMode === null) localStorage.removeItem('yjz.combat-mode');
+      else localStorage.setItem('yjz.combat-mode', saved.storedMode);
+      if (saved.storedPresentation === null) localStorage.removeItem('yjz.battle-mode');
+      else localStorage.setItem('yjz.battle-mode', saved.storedPresentation);
       scene.setCameraFollow(saved.follow);
       scene.canPan = saved.canPan;
       await scene.setBattle(saved.b);

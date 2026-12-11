@@ -47,6 +47,13 @@
     </nav>
     <div id="rotate-hint" role="status"><span id="rotate-message">横屏游玩更清楚 · 单指拖动战场移动镜头</span></div>
     <div id="safe-area" aria-hidden="true"></div>
+    <dialog id="mode-picker" class="card" aria-labelledby="mode-heading">
+      <form method="dialog" class="mode-head"><h2 id="mode-heading">模式</h2><button type="submit" class="btn" aria-label="关闭模式选择">关闭</button></form>
+      <div class="mode-options" role="group" aria-labelledby="mode-heading">
+        <button type="button" class="btn mode-choice" data-mode-choice="normal" aria-pressed="false" aria-labelledby="normal-mode-label" aria-describedby="normal-mode-note"><b id="normal-mode-label">正常模式</b><span id="normal-mode-note">原版棋子、交战特写与反击规则。</span></button>
+        <button type="button" class="btn mode-choice" data-mode-choice="special" aria-pressed="false" aria-labelledby="special-mode-label" aria-describedby="special-mode-note"><b id="special-mode-label">特殊模式</b><span id="special-mode-note">曹操传造型，在格子上交锋；按自身射程反击。</span></button>
+      </div>
+    </dialog>
     <dialog id="support" class="card support-card" aria-labelledby="support-title" aria-describedby="support-intro">
       <form method="dialog" class="support-head">
         <h2 id="support-title">支持</h2>

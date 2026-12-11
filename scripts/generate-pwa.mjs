@@ -18,6 +18,7 @@ async function walk(dir) {
 const files = (await walk(dist)).sort();
 if (!files.some((path) => relative(dist, path) === 'index.html')) throw new Error('dist/index.html is missing; run the Vite build first.');
 const hash = createHash('sha256');
+hash.update(await readFile(new URL(import.meta.url))); // Worker policy changes also get an isolated cache.
 for (const path of files) {
   hash.update(relative(dist, path));
   hash.update(await readFile(path));
@@ -29,7 +30,7 @@ const CACHE_NAME = 'yingjiezhuan-${version}';
 const PRECACHE_URLS = ${JSON.stringify(precache)};
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_URLS)).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_URLS.map((url) => new Request(url, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (event) => {
@@ -45,10 +46,14 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   if (request.mode === 'navigate') {
-    event.respondWith(fetch(request).then((response) => {
-      if (response.ok) caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', response.clone()));
+    // HTML and hashed assets must be from the same edition, including the first offline launch after update.
+    event.respondWith(fetch(request, { cache: 'no-cache' }).then(async (response) => {
+      if (response.ok) {
+        const copy = response.clone();
+        try { await (await caches.open(CACHE_NAME)).put('/index.html', copy); } catch { /* readable network page */ }
+      }
       return response;
-    }).catch(async () => (await caches.match('/index.html')) || Response.error()));
+    }).catch(async () => (await (await caches.open(CACHE_NAME)).match('/index.html')) || Response.error()));
     return;
   }
 

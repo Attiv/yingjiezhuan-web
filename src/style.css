@@ -92,6 +92,7 @@ button { touch-action: manipulation; }
 .btn:hover:not(:disabled), .btn:focus-visible { background: var(--gold); color: var(--ink); outline: none; }
 .btn:disabled { color: #5a5a6a; border-color: #333a55; cursor: default; }
 #sys { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+#sys[inert] { visibility: hidden; }
 #sys .wide { grid-column: 1 / -1; }
 #sys .camera-toggle { color: var(--blue-hi); }
 
@@ -132,6 +133,10 @@ button { touch-action: manipulation; }
 .side-player { color: var(--blue-hi); }
 .side-ally { color: var(--gold); }
 .side-enemy { color: var(--orange); }
+#stage[data-combat-mode="special"] :is(.side-player, #turn .phase-player) { color: #ff7078; }
+#stage[data-combat-mode="special"] :is(.side-ally, #turn .phase-ally) { color: #74d99a; }
+#stage[data-combat-mode="special"] :is(.side-enemy, #turn .phase-enemy) { color: #79c6ff; }
+
 
 /* 攻击时盖在战场上的原版战斗特写：天空/地面条带 + 双方 64×64 兵种大图 */
 #duel { position: absolute; left: 0; top: 112px; width: 416px; height: 160px; z-index: 4; overflow: hidden;
@@ -272,8 +277,33 @@ button { touch-action: manipulation; }
 .card .credit { margin: 12px 0 0; color: var(--dim); }
 .card .seal { float: right; width: 44px; height: 44px; margin: 4px 0 0 12px; background: var(--orange); color: var(--white);
   border: 1px solid var(--gold); display: grid; place-items: center; font-size: 11px; line-height: 14px; text-align: center; }
-#screen .card .title-extras { justify-content: center; }
-#screen .card .title-extras .btn { min-width: 104px; text-align: center; }
+/* A 640px DOS stage is scaled as a whole. Keep the seven title commands on
+   two balanced rows inside its frame, never shrink or split a pixel glyph. */
+#screen .title-card { width: min(468px, calc(100% - 40px)); padding: 20px 22px; }
+#screen .title-card .row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+#screen .title-card .title-extras { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 6px; }
+#screen .title-card .row .btn { min-width: 0; width: 100%; white-space: nowrap; text-align: center; padding: 5px 4px; }
+#screen .title-card .title-extras .btn:not(:focus-visible):not(:hover) { background: #172d6b; }
+#screen .title-card .title-note { margin: 10px 0 0; }
+#mode-picker { width: min(390px, calc(100vw - 32px)); max-height: calc(100dvh - 24px); padding: 18px;
+  margin: auto; color: var(--white); font: 16px/1.4 'Pixel', monospace; overflow-y: auto; }
+#mode-picker::backdrop { background: rgba(5, 7, 15, .8); }
+.mode-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.mode-head h2 { margin: 0; font-size: 23px; font-weight: normal; color: var(--gold); }
+.mode-head .btn { width: auto; border-color: transparent; background: none; }
+.mode-options { display: grid; gap: 8px; }
+#mode-picker .mode-choice { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px;
+  min-height: 54px; padding: 7px 10px; background: #172d6b; border-color: #52729d; color: white; }
+#mode-picker .mode-choice b { font-size: 16px; font-weight: normal; }
+#mode-picker .mode-choice span { grid-column: 1/-1; grid-row: 2; color: #bed4ec; font: 13px/1.45 system-ui, sans-serif; }
+#mode-picker .mode-choice[aria-pressed=true] { border-color: var(--gold); }
+#mode-picker .mode-choice[aria-pressed=true]::after { content: '已选'; grid-column: 2; grid-row: 1; color: var(--gold); font-size: 13px; }
+#mode-picker .mode-choice:focus-visible { outline: 2px solid var(--blue-hi); outline-offset: 1px; }
+body.touch.portrait #stage .title-card { width: calc(100% - 48px); }
+body.touch.portrait #screen .title-card .row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+body.touch.portrait #screen .title-card [data-go=start] { grid-column: 1/-1; }
+body.touch .title-card .credit { font-size: .86em; }
+body.touch .mode-head .btn { min-height: 44px; }
 
 /* 收款码独立于游戏舞台缩放，手机上仍可清楚扫码和保存原图。 */
 #support { width: min(420px, calc(100vw - 32px - env(safe-area-inset-left) - env(safe-area-inset-right)));

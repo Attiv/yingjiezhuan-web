@@ -4,7 +4,7 @@ import { specOf } from '../data/items';
 import { strategySpec } from '../data/strategies';
 import { TB, attackTargets, bySlot, foes, friendly, itemName, knownStrategies, maxHp, maxMp, moveCost, rand, rangeCells, unitAt } from './core';
 import { canStop, reachField, route, type Field } from './move';
-import type { Battle, Flag, Roster, Unit } from './types';
+import type { Battle, CombatMode, Flag, Roster, Unit } from './types';
 import type { Ev } from './types';
 
 export interface UnitInit {
@@ -179,6 +179,7 @@ export interface BattleOpts {
   /** 玩家在布阵画面亲手摆的位置：officer id → 格坐标。没给的按关卡自带的出兵位顺序摆。 */
   slots?: Record<string, [number, number]>;
   flags?: Record<string, Flag>; // 从流程带进来的脚本标志
+  combatMode?: CombatMode; // 反击规则：normal 保留原版，special 按守方射程
 }
 
 /** 按名字或武将 id 找在场部队。 */
@@ -232,7 +233,7 @@ export function newBattle(level: Level, seed: number, roster: Roster = {}, opts:
   units.sort((a, c) => a.slot - c.slot);
   const b: Battle = {
     level: level.id, w: level.w, h: level.h, terrain: [...level.terrain], units,
-    round: 1, stage: 'player', weather: 1, rng: seed >>> 0, gold: 0, flags: [], vars: { ...(opts.flags ?? {}) },
+    round: 1, stage: 'player', combatMode: opts.combatMode ?? 'normal', weather: 1, rng: seed >>> 0, gold: 0, flags: [], vars: { ...(opts.flags ?? {}) },
     objective: level.goal, queue: [], undo: null, reason: '',
   };
   const evs: Ev[] = [];

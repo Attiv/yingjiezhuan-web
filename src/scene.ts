@@ -1,5 +1,7 @@
 import * as Phaser from 'phaser';
 import { facesLeft } from './facing';
+import { gridOfficer, shotOf, shotPose } from './grid-officers';
+import { allLocalCaocaoActors, caocaoActors, caocaoFacing, type SpriteFacing } from './caocao-sprites';
 import { TOKEN_COLUMNS, tokenColumn } from './token-art';
 import { playSfx } from './audio';
 import { sfxOf } from './sfx-map';
@@ -46,7 +48,9 @@ export interface Manifest {
 }
 /** 特写里的一个演员：一张等宽等高的帧图集（图本身朝右），加各动作的帧序列。 */
 export interface Actor {
-  sheet: string; // 图集文件（相对 assets/）
+  sheet: string; // 清单文件相对 assets/；本地图集以此作为稳定纹理键。
+  localUrl?: string; // 可选本机打包图，用本地路径，不走网络。
+  animSet?: string; // 同一张图的多方向动画各用独立键，纹理仍只装一次。
   frameWidth: number;
   frameHeight: number;
   scale?: number; // 显示倍数；不写就放大到横幅高度的八成
@@ -59,12 +63,15 @@ const TERRAIN_TINT = ['#cdbb8a', '#5f8f4e', '#9a7b55', '#4f86c6', '#b08a5a', '#7
 
 /** 我军 0、友军 1、敌军 2。 */
 export const sideOf = (u: Unit) => (u.slot >= 15 ? 2 : u.mode === 7 ? 0 : 1);
+const ORIGINAL_SIDES = [0x8acfff, GREEN, CINNABAR] as const;
+const SPECIAL_SIDES = [0xff7078, 0x74d99a, 0x79c6ff] as const;
 const mid = (c: number) => c * CELL + CELL / 2;
 
 /** 战场画面：只负责画地图、棋子和播放规则层给出的事件，不做任何结算。 */
 export class BattleScene extends Phaser.Scene {
   b!: Battle;
   speed = 1; // 动画时长倍率；系统要求减少动效时为 0
+  private get gridCombat() { return this.b?.combatMode === 'special'; }
   onCell: (x: number, y: number) => void = () => {};
   onHover: (x: number, y: number) => void = () => {};
   onCancel: () => void = () => {};
@@ -80,7 +87,9 @@ export class BattleScene extends Phaser.Scene {
   private hp = new Map<number, number>(); // 画面上显示的兵力：事件一条条播，数字跟着一步步变
   private breath = new Map<number, number>(); // 每个棋子上一次的待机帧，错开相位
   private moving = new Set<number>();
+  private mapPoses = new Map<number, { x: number; y: number; pose: SpriteFacing }>();
   private marks!: Phaser.GameObjects.Graphics;
+  private officerMarks!: Phaser.GameObjects.Graphics;
   private cursor!: Phaser.GameObjects.Graphics;
   private keys!: Phaser.Types.Input.Keyboard.CursorKeys;
   private cameraFollow = true;
@@ -112,6 +121,7 @@ export class BattleScene extends Phaser.Scene {
   create() {
     this.manifest = this.cache.json.get('manifest') ?? {};
     this.marks = this.add.graphics().setDepth(1);
+    this.officerMarks = this.add.graphics().setDepth(1.8);
     this.cursor = this.add.graphics().setDepth(1.5);
     this.keys = this.input.keyboard!.createCursorKeys();
     this.input.mouse?.disableContextMenu();
@@ -208,6 +218,7 @@ export class BattleScene extends Phaser.Scene {
     }
     if (this.pointerOnCanvas && !this.gesture?.dragging && !this.pointerTouch) this.hoverPointer();
     this.breathe();
+    this.drawOfficerMarks();
   }
 
   private trackPointer(x: number, y: number, touch: boolean) {
@@ -236,6 +247,18 @@ export class BattleScene extends Phaser.Scene {
   /** 演出时长倍率：越小动作越快，0 省去演出。系统菜单里改，存档不参与。 */
   setAnimSpeed(multiplier: number) {
     this.speed = Math.max(0, multiplier);
+  }
+
+  /** 模式开关只刷新贴图：不重开战斗，不动相机、单位、血量、存档或当前回合。 */
+  refreshBattleSprites() {
+    this.b?.units.forEach(u => {
+      const s = this.tokens.get(u.slot);
+      if (!s) return;
+      this.paintToken(s, u, u.acted && this.b.stage === 'player' && u.mode === 7);
+      if (!s.texture.key.startsWith('actor:caocao/')) s.setFlipX(this.mirror && facesLeft(this.b, u));
+    });
+    this.breath.clear();
+    this.drawOfficerMarks();
   }
 
   getAnimSpeed() {
@@ -292,7 +315,7 @@ export class BattleScene extends Phaser.Scene {
       const phase = this.moveUnavailable(u) ? 0 : (frame + slot) % 2;
       const row = (acted ? 2 : 0) + phase;
       if (this.breath.get(slot) !== row) {
-        s.setFrame(this.frameOf(u, acted, phase === 1));
+        this.paintToken(s, u, acted, phase === 1);
         this.breath.set(slot, row);
       }
       s.setScale(1);
@@ -310,19 +333,25 @@ export class BattleScene extends Phaser.Scene {
     this.b = b;
     this.tweens.killAll();
     this.moving.clear();
+    this.mapPoses.clear();
     const [mapKey, tokKey] = [`map:${b.level}`, `tokens:${b.level}`];
     const art = this.manifest.levels?.[b.level];
     const lv = levelOf(b);
     const mapPath = art?.map ?? lv?.map;
     const tokPath = art?.tokens ?? lv?.tokens;
-    const actors = [...new Set(b.units.map((u) => this.actorOf(u)))].filter((ac): ac is Actor => !!ac && !this.ready.has(ac));
+    // 连同升职、变兵种和援军可能用到的人设一起备好。模式切换本身不等待新下载。
+    const actors = [...new Set([...b.units.flatMap((u) => [this.actorOf(u), gridOfficer(u)]), ...allLocalCaocaoActors()])].filter((ac): ac is Actor => !!ac && !this.ready.has(ac));
     const bg = this.manifest.cutin?.background;
     let loading = false;
-    const want = (key: string, queue: () => void) => this.textures.exists(key) || (queue(), (loading = true));
+    const queued = new Set<string>();
+    const want = (key: string, queue: () => void) => {
+      if (this.textures.exists(key) || queued.has(key)) return;
+      queued.add(key); queue(); loading = true;
+    };
     if (mapPath) want(mapKey, () => this.load.image(mapKey, `assets/${mapPath}`));
     if (tokPath) want(tokKey, () => this.load.spritesheet(tokKey, `assets/${tokPath}`, { frameWidth: CELL, frameHeight: CELL }));
     if (bg) want('cutin:bg', () => this.load.image('cutin:bg', `assets/${bg}`));
-    for (const ac of actors) want(`actor:${ac.sheet}`, () => this.load.spritesheet(`actor:${ac.sheet}`, `assets/${ac.sheet}`, { frameWidth: ac.frameWidth, frameHeight: ac.frameHeight }));
+    for (const ac of actors) want(`actor:${ac.sheet}`, () => this.load.spritesheet(`actor:${ac.sheet}`, ac.localUrl ?? `assets/${ac.sheet}`, { frameWidth: ac.frameWidth, frameHeight: ac.frameHeight }));
     if (loading) await new Promise<void>((done) => (this.load.once('complete', () => done()), this.load.start()));
     if (this.b !== b) return; // 装载期间又换了一场
     actors.forEach((ac) => this.prepare(ac));
@@ -370,7 +399,8 @@ export class BattleScene extends Phaser.Scene {
       const x = Math.round(t.x / CELL * 4), y = Math.round(t.y / CELL * 4);
       g.fillStyle = '#000000';
       g.fillRect(x - 2, y - 2, 5, 5);
-      g.fillStyle = this.moveUnavailable(u) ? '#8c8c8c' : ['#8acfff', '#00ba75', '#ef6500'][sideOf(u)];
+      const sideColor = (this.gridCombat ? SPECIAL_SIDES : ORIGINAL_SIDES)[sideOf(u)];
+      g.fillStyle = this.moveUnavailable(u) ? '#8c8c8c' : '#' + sideColor.toString(16).padStart(6, '0');
       g.fillRect(x - 1, y - 1, 3, 3);
     }
     const cam = this.cameras.main;
@@ -425,9 +455,79 @@ export class BattleScene extends Phaser.Scene {
     const all = this.manifest.cutin?.actors;
     return all?.[u.name] ?? all?.[`cls${u.cls}`] ?? all?.['*'];
   }
+  /** 地图内四向棋子；剧情头像与普通横幅仍从旧清单取图。 */
+  private gridActorOf(u: Unit, target?: Unit) {
+    const face = facesLeft(this.b, u) ? 1 : 2;
+    const pose = target ? caocaoFacing(target.x - u.x, target.y - u.y, face) : face;
+    const imported = this.gridCombat ? caocaoActors(u, true, sideOf(u))?.[pose] : undefined;
+    if (imported && this.ready.has(imported)) return imported;
+    const officer = this.gridCombat ? gridOfficer(u) : undefined;
+    return officer && this.ready.has(officer) ? officer : this.actorOf(u);
+  }
+
+  private paintToken(s: Phaser.GameObjects.Image, u: Unit, acted: boolean, stride = false, stepPose?: SpriteFacing) {
+    const remembered = this.mapPoses.get(u.slot);
+    const pose = stepPose ?? (remembered?.x === u.x && remembered.y === u.y ? remembered.pose : (facesLeft(this.b, u) ? 1 : 2));
+    const candidate = this.gridCombat ? caocaoActors(u, true, sideOf(u))?.[pose] : undefined;
+    const imported = candidate && this.ready.has(candidate) ? candidate : undefined;
+    const rider = imported ?? (this.gridCombat && !this.perUnit ? gridOfficer(u) : undefined);
+    const key = rider && this.ready.get(rider);
+    const texture = key || `tokens:${this.b.level}`;
+    const frame = imported ? (stepPose !== undefined ? imported.anims.walk!.frames[stride ? 0 : 1] : imported.anims.idle.frames[stride ? 1 : 0])
+      : key ? (stride ? 2 : 0) : this.frameOf(u, acted, stride);
+    if (s.texture.key !== texture) s.setTexture(texture, frame);
+    else s.setFrame(frame);
+    if (imported) s.setFlipX(false);
+    if (u.confused) s.setTint(0x8acfff);
+    else if (key && acted) s.setTint(0x777777);
+    else s.clearTint();
+    return s;
+  }
+
+  private aimToken(u: Unit, d?: Unit) {
+    const sprite = this.tk(u.slot);
+    const left = facesLeft(this.b, u, d);
+    const face = d ? caocaoFacing(d.x - u.x, d.y - u.y, left ? 1 : 2) : left ? 1 : 2;
+    if (sprite.texture.key.startsWith('actor:caocao/')) {
+      this.mapPoses.set(u.slot, { x: u.x, y: u.y, pose: face });
+      this.breath.delete(u.slot);
+      this.paintToken(sprite, u, u.acted && this.b.stage === 'player' && u.mode === 7);
+    } else {
+      sprite.setFlipX(this.mirror && left);
+    }
+  }
+
+  /** 专属造型保留人物原色，脚下小菱形标明我军、友军、敌军，与通用棋子和小地图一致。 */
+  private drawOfficerMarks() {
+    const g = this.officerMarks;
+    if (!g) return;
+    g.clear();
+    for (const u of this.b?.units ?? []) {
+      const s = this.tokens.get(u.slot);
+      if (!s?.visible || !(s.texture.key.startsWith('actor:duel/') || s.texture.key.startsWith('actor:caocao/'))) continue;
+      const x = Math.round(s.x), y = Math.round(s.y + CELL * .43);
+      const color = u.acted && u.mode === 7 && this.b.stage === 'player' ? 0x999999 : (this.gridCombat ? SPECIAL_SIDES : ORIGINAL_SIDES)[sideOf(u)];
+      if (this.b.combatMode === 'special') {
+        // 阵营点是固定菱形，不会随兵力改变，也不被误当成血条。
+        g.fillStyle(INK, .9).fillTriangle(x - 7, y + 1, x, y - 6, x + 7, y + 1)
+          .fillTriangle(x - 7, y + 1, x, y + 8, x + 7, y + 1);
+        g.fillStyle(color).fillTriangle(x - 4, y + 1, x, y - 3, x + 4, y + 1)
+          .fillTriangle(x - 4, y + 1, x, y + 5, x + 4, y + 1);
+      } else {
+        g.fillStyle(INK, .9).fillRect(x - 13, y - 2, 26, 6);
+        g.fillStyle(color).fillRect(x - 10, y, 20, 2);
+      }
+    }
+  }
+
+  private actorAnim(ac: Actor) {
+    const texture = `actor:${ac.sheet}`;
+    return ac.animSet === undefined ? texture : `${texture}:${ac.animSet}`;
+  }
+
   /** 清单是外来的数据：帧表里的帧号都得在图集里，查过了才登记动画；不对就报错并退回没有特写的演法。 */
   private prepare(ac: Actor) {
-    const key = `actor:${ac.sheet}`;
+    const key = `actor:${ac.sheet}`, anim = this.actorAnim(ac);
     const total = this.textures.exists(key) ? this.textures.get(key).frameTotal - 1 : 0; // 不算整图那一帧
     for (const name of ['idle', 'walk', 'attack', 'hurt'] as const) {
       const an = ac.anims?.[name];
@@ -438,14 +538,19 @@ export class BattleScene extends Phaser.Scene {
     for (const name of ['idle', 'walk', 'attack', 'hurt'] as const) {
       const an = ac.anims[name];
       if (!an) continue;
-      if (!this.anims.exists(`${key}:${name}`))
+      if (!this.anims.exists(`${anim}:${name}`))
         // 掉帧时宁可放慢也不跳帧：像素动画一跳帧就会「顿一下」，不像原版那样连续。
-        this.anims.create({ key: `${key}:${name}`, frames: this.anims.generateFrameNumbers(key, { frames: an.frames }), frameRate: an.fps, repeat: name === 'idle' || name === 'walk' ? -1 : 0, skipMissedFrames: false });
+        this.anims.create({ key: `${anim}:${name}`, frames: this.anims.generateFrameNumbers(key, { frames: an.frames }), frameRate: an.fps, repeat: name === 'idle' || name === 'walk' ? -1 : 0, skipMissedFrames: false });
     }
     this.ready.set(ac, key);
   }
+  private cutinActorOf(u: Unit, left: boolean) {
+    const imported = this.b?.combatMode === 'special' ? caocaoActors(u, true, sideOf(u))?.[left ? 2 : 1] : undefined;
+    return imported && this.ready.has(imported) ? imported : this.actorOf(u);
+  }
+
   /** 这两支部队交手时有没有特写可播。 */
-  hasCutin = (a: Unit, d: Unit) => [a, d].every((u) => this.ready.has(this.actorOf(u)!));
+  hasCutin = (a: Unit, d: Unit) => this.ready.has(this.cutinActorOf(a, true)!) && this.ready.has(this.cutinActorOf(d, false)!);
 
   /** 战斗特写：近战攻击方走近后出手，远程保持距离；命中帧同步伤害与受击。 */
   private async cutin(a: Unit, d: Unit, defenderHp: number, onImpact?: () => void) {
@@ -453,8 +558,9 @@ export class BattleScene extends Phaser.Scene {
     const box = this.add.container(0, top + 14 * RES).setDepth(20).setAlpha(0);
     box.add(this.textures.exists('cutin:bg') ? this.add.image(0, 0, 'cutin:bg').setOrigin(0).setDisplaySize(this.viewW, h) : this.add.rectangle(0, 0, this.viewW, h, 0x10141c, 0.94).setOrigin(0));
     const actor = (u: Unit, left: boolean, hp: number) => {
-      const ac = this.actorOf(u)!;
+      const ac = this.cutinActorOf(u, left)!;
       const key = this.ready.get(ac)!;
+      const anim = this.actorAnim(ac);
       const home = this.viewW * (left ? 0.28 : 0.72);
       const s = this.add.container(home, h - 4 * RES);
       // 繁体 DOS MAIN.EXE 0x31f34..0x31f50：交手前兵力每600多一人，最多5人，本次演出中不减员。
@@ -462,9 +568,9 @@ export class BattleScene extends Phaser.Scene {
       const slots = [[0, 0], [-20, -24], [-40, -48], [-40, 0], [-60, -24]];
       const sprites = slots.slice(0, count).map(([x, y]) => {
         const soldier = this.add.sprite((left ? x : -x) * RES, y * RES, key)
-          .setOrigin(0.5, 1).setScale(Math.min(ac.scale ?? RES, RES)).setFlipX(!left);
+          .setOrigin(0.5, 1).setScale(Math.min(ac.scale ?? RES, RES)).setFlipX(!ac.localUrl && !left);
         soldier.anims.timeScale = 1 / Math.max(this.speed, 0.25);
-        soldier.play(`${key}:idle`);
+        soldier.play(`${anim}:idle`);
         s.add(soldier);
         return soldier;
       });
@@ -474,7 +580,7 @@ export class BattleScene extends Phaser.Scene {
       const baseY = s.y;
       const breath = this.tweens.add({ targets: s, y: baseY - 2 * RES, duration: 620 * Math.max(this.speed, 0.3),
         yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
-      return { s, sprites, key, ac, home, breath, baseY };
+      return { s, sprites, key: anim, ac, home, breath, baseY };
     };
     const [att, def] = [actor(a, true, this.hpOf(a.slot)), actor(d, false, defenderHp)];
     const ranged = TB.range[a.cls] >= 2 && TB.range[a.cls] !== 255;
@@ -549,10 +655,8 @@ export class BattleScene extends Phaser.Scene {
     this.hoverCell = ''; // 单位走入 / 离开鼠标所在格后，下帧刷新该格信息。
     this.b.units.forEach((u) => {
       const done = u.acted && this.b.stage === 'player' && u.mode === 7;
-      const s = this.tk(u.slot).setFrame(this.frameOf(u, done)).setPosition(mid(u.x), mid(u.y)).setDepth(2 + u.y / 100).setVisible(u.on).setAlpha(1).setScale(1);
-      s.setAngle(u.confused ? -16 : 0).setFlipX(this.mirror && facesLeft(this.b, u)).setTintMode(Phaser.TintModes.MULTIPLY);
-      if (u.confused) s.setTint(0x8acfff);
-      else s.clearTint();
+      const s = this.paintToken(this.tk(u.slot), u, done).setPosition(mid(u.x), mid(u.y)).setDepth(2 + u.y / 100).setVisible(u.on).setAlpha(1).setScale(1);
+      s.setAngle(u.confused ? -16 : 0).setFlipX(this.mirror && !s.texture.key.startsWith('actor:caocao/') && facesLeft(this.b, u)).setTintMode(Phaser.TintModes.MULTIPLY);
       this.hp.set(u.slot, u.hp);
       this.breath.set(u.slot, 0); // 位置归零了，下一次呼吸重新算差值
     });
@@ -716,39 +820,135 @@ export class BattleScene extends Phaser.Scene {
     await Promise.all(jobs);
   }
 
-  /** 一次出手：近战先收后冲，落下一道墨色斩痕；弓兵放三支箭。命中时对方被震退、闪白，画面轻晃。 */
-  private async strike(a: Unit, d: Unit, onImpact?: () => void) {
-    const [sa, sd] = [this.tk(a.slot), this.tk(d.slot)];
-    const [dx, dy] = [sd.x - sa.x, sd.y - sa.y];
-    const len = Math.hypot(dx, dy) || 1;
-    if (dx && this.mirror) { sa.setFlipX(dx < 0); sd.setFlipX(dx > 0); } // 出手瞬间双方转身面对面，之后由 sync() 复位
-    const [ux, uy] = [dx / len, dy / len];
-    const angle = Phaser.Math.RadToDeg(Math.atan2(dy, dx));
+  /** 格子交锋复用已校验的特写帧表；每格只放一个演员，地图棋子保持原状态。 */
+  private async gridStrike(a: Unit, d: Unit, onImpact?: () => void) {
+    const tokens = [this.tk(a.slot), this.tk(d.slot)];
+    const visible = tokens.map((s) => s.visible);
+    const actors = [a, d].map((u, i) => {
+      const token = tokens[i];
+      const spec = this.gridActorOf(u, i ? a : d);
+      const ac = spec && this.ready.has(spec) ? spec : undefined;
+      const key = ac ? this.ready.get(ac)! : token.texture.key;
+      const sprite = this.add.sprite(token.x, token.y, key, ac?.anims.idle.frames[0] ?? token.frame.name)
+        .setName(`grid-actor:${u.slot}`).setDepth(7)
+        .setScale(ac ? CELL / Math.max(ac.frameWidth, ac.frameHeight) : token.scaleX);
+      if (!ac) sprite.setTint(token.tintTopLeft);
+      sprite.anims.timeScale = 1 / Math.max(this.speed, 0.25);
+      return { sprite, ac, anim: ac && this.actorAnim(ac), x: token.x, y: token.y };
+    });
+    const [att, def] = actors;
+    const attack = att.ac!.anims.attack; // strike 已检查攻击方的图集。
+    const dx = def.x - att.x, dy = def.y - att.y;
+    const distance = Math.hypot(dx, dy) || 1;
     const ranged = TB.range[a.cls] >= 2 && TB.range[a.cls] !== 255;
-    const [hx, hy] = [sa.x, sa.y];
-    sa.setDepth(7);
-    if (ranged) {
-      await this.tween({ targets: sa, x: hx - ux * 8, y: hy - uy * 8, duration: 110, ease: 'Quad.easeOut' });
-      void this.tween({ targets: sa, x: hx, y: hy, duration: 160, ease: 'Back.easeOut' });
-      // trace_06 是竖着的一道细痕，转 90° 让它顺着飞行方向
-      await Promise.all([-9, 0, 9].map((off, i) =>
-        this.puff('trace_06', sa.x - uy * off, sa.y + ux * off, INK, { scale: 0.34, angle: angle + 90 }, { x: sd.x - uy * off, y: sd.y + ux * off, ease: 'Quad.easeIn' }, 190, i * 45)));
-    } else {
-      await this.tween({ targets: sa, x: hx - ux * 12, y: hy - uy * 12, duration: 120, ease: 'Quad.easeOut' });
-      await this.tween({ targets: sa, x: hx + ux * CELL * 0.42, y: hy + uy * CELL * 0.42, duration: 90, ease: 'Cubic.easeIn' });
+    const advance = ranged ? 0 : Math.min(CELL * 0.42, distance * 0.42);
+    att.sprite.setFlipX(!att.ac?.localUrl && facesLeft(this.b, a, d));
+    def.sprite.setFlipX(!def.ac?.localUrl && facesLeft(this.b, d, a));
+    const shot = shotOf(a.cls);
+    const missile = shot && this.add.graphics().setName(`grid-flight:${shot}`).setDepth(8).setVisible(false);
+    if (missile) {
+      if (shot === 'stone') {
+        missile.fillStyle(0x332f35).fillRect(-6, -5, 12, 10).fillStyle(0x987f67).fillRect(-4, -4, 8, 6)
+          .fillStyle(0xefcd91).fillRect(-3, -3, 4, 2);
+      } else {
+        const length = shot === 'bolt' ? 17 : 25;
+        missile.lineStyle(5, INK).lineBetween(-length, 0, 0, 0)
+          .lineStyle(2, shot === 'bolt' ? 0xeee1bf : 0xffcc76).lineBetween(-length, 0, 0, 0)
+          .fillStyle(0xe8efeb).fillTriangle(1, 0, -6, -3, -6, 3);
+      }
     }
-    onImpact?.();
-    this.cameras.main.shake(110 * this.speed, 0.004);
-    sd.setTint(0xffffff).setTintMode(Phaser.TintModes.FILL);
-    this.time.delayedCall(70, () => sd.clearTint().setTintMode(Phaser.TintModes.MULTIPLY));
-    await Promise.all([
-      // slash_03 是一道朝右鼓的弧，转到出手方向上
-      ranged || this.puff('slash_03', sd.x - ux * 10, sd.y - uy * 10, INK, { scale: 0.42, angle: angle - 28 }, { scale: 0.86, angle: angle + 22, alpha: 0 }, 320),
-      this.puff('scorch_01', sd.x, sd.y, CINNABAR, { scale: 0.24, alpha: 0.95 }, { scale: 0.7, alpha: 0 }, 300),
-      this.tween({ targets: sd, x: sd.x + ux * 10, y: sd.y + uy * 10, duration: 60, yoyo: true, repeat: 1, ease: 'Quad.easeOut' }),
-      ranged || this.tween({ targets: sa, x: hx, y: hy, duration: 200, delay: 60 * this.speed, ease: 'Quad.easeOut' }),
-    ]);
-    sa.setDepth(2 + a.y / 100);
+    tokens.forEach((s) => s.setVisible(false));
+    try {
+      let hurt: Promise<void> = Promise.resolve();
+      await new Promise<void>((done) => {
+        const at = attack.impact ?? attack.frames.length - 1;
+        let hit = false;
+        const impact = () => {
+          if (hit) return;
+          hit = true;
+          const recoil = () => this.tween({ targets: def.sprite, x: def.x + dx / distance * 8,
+            y: def.y + dy / distance * 8, duration: 105, yoyo: true, ease: 'Sine.easeOut' });
+          if (def.ac) {
+            hurt = new Promise<void>((finish) => def.sprite.once('animationcomplete', () => finish()));
+            def.sprite.play(`${def.anim}:hurt`);
+            if (def.ac.localUrl || def.ac === gridOfficer(d)) hurt = Promise.all([hurt, recoil()]).then(() => {});
+          } else {
+            // 民众没有攻击/受击图集。仅守方沿用棋子后撤，不能使出手方也丢失专属帧或弹道。
+            hurt = recoil();
+          }
+          onImpact?.();
+        };
+        const update = (_an: unknown, frame: Phaser.Animations.AnimationFrame) => {
+          const index = frame.index - 1;
+          const progress = Phaser.Math.Clamp(index / Math.max(at, 1), 0, 1);
+          att.sprite.setPosition(att.x + dx / distance * advance * progress, att.y + dy / distance * advance * progress);
+          if (shot && missile) {
+            const start = Math.floor(at * .35);
+            const pose = shotPose(shot, (index - start) / Math.max(1, at - start),
+              att.x + dx / distance * CELL * .24, att.y + dy / distance * CELL * .24,
+              def.x, def.y, CELL);
+            missile.setVisible(index >= start && index <= at).setPosition(pose.x, pose.y).setRotation(pose.angle);
+          }
+          if (index >= at) impact();
+        };
+        att.sprite.on('animationupdate', update);
+        att.sprite.once('animationcomplete', () => {
+          impact();
+          att.sprite.off('animationupdate', update);
+          att.sprite.play(`${att.anim}:idle`);
+          done();
+        });
+        att.sprite.play(`${att.anim}:attack`);
+        if (at <= 0) impact();
+      });
+      await hurt;
+      if (!ranged) await this.tween({ targets: att.sprite, x: att.x, y: att.y, duration: 160, ease: 'Sine.easeInOut' });
+    } finally {
+      missile?.destroy();
+      actors.forEach(({ sprite }) => { this.tweens.killTweensOf(sprite); sprite.destroy(); });
+      tokens.forEach((s, i) => s.setVisible(visible[i]));
+    }
+  }
+
+  /** 一次出手：有已登记演员时在原地图播攻击/受击帧；缺图时保留棋子前冲。 */
+  private async strike(a: Unit, d: Unit, onImpact?: () => void) {
+    if (this.gridCombat && this.ready.has(this.gridActorOf(a, d)!)) return this.gridStrike(a, d, onImpact);
+    const [sa, sd] = [this.tk(a.slot), this.tk(d.slot)];
+    const state = [sa, sd].map((s) => ({ x: s.x, y: s.y, depth: s.depth, flipX: s.flipX, tint: s.tintTopLeft }));
+    try {
+      const [dx, dy] = [sd.x - sa.x, sd.y - sa.y];
+      const len = Math.hypot(dx, dy) || 1;
+      this.aimToken(a, d); this.aimToken(d, a); // 无图集的近战回退同样先面向对手。
+      const [ux, uy] = [dx / len, dy / len];
+      const angle = Phaser.Math.RadToDeg(Math.atan2(dy, dx));
+      const ranged = TB.range[a.cls] >= 2 && TB.range[a.cls] !== 255;
+      const [hx, hy] = [sa.x, sa.y];
+      sa.setDepth(7);
+      if (ranged) {
+        await this.tween({ targets: sa, x: hx - ux * 8, y: hy - uy * 8, duration: 110, ease: 'Quad.easeOut' });
+        void this.tween({ targets: sa, x: hx, y: hy, duration: 160, ease: 'Back.easeOut' });
+        // trace_06 是竖着的一道细痕，转 90° 让它顺着飞行方向
+        await Promise.all([-9, 0, 9].map((off, i) =>
+          this.puff('trace_06', sa.x - uy * off, sa.y + ux * off, INK, { scale: 0.34, angle: angle + 90 }, { x: sd.x - uy * off, y: sd.y + ux * off, ease: 'Quad.easeIn' }, 190, i * 45)));
+      } else {
+        await this.tween({ targets: sa, x: hx - ux * 12, y: hy - uy * 12, duration: 120, ease: 'Quad.easeOut' });
+        await this.tween({ targets: sa, x: hx + ux * CELL * 0.42, y: hy + uy * CELL * 0.42, duration: 90, ease: 'Cubic.easeIn' });
+      }
+      onImpact?.();
+      this.cameras.main.shake(110 * this.speed, 0.004);
+      sd.setTint(0xffffff).setTintMode(Phaser.TintModes.FILL);
+      this.time.delayedCall(70, () => sd.clearTint().setTintMode(Phaser.TintModes.MULTIPLY));
+      await Promise.all([
+        // slash_03 是一道朝右鼓的弧，转到出手方向上
+        ranged || this.puff('slash_03', sd.x - ux * 10, sd.y - uy * 10, INK, { scale: 0.42, angle: angle - 28 }, { scale: 0.86, angle: angle + 22, alpha: 0 }, 320),
+        this.puff('scorch_01', sd.x, sd.y, CINNABAR, { scale: 0.24, alpha: 0.95 }, { scale: 0.7, alpha: 0 }, 300),
+        this.tween({ targets: sd, x: sd.x + ux * 10, y: sd.y + uy * 10, duration: 60, yoyo: true, repeat: 1, ease: 'Quad.easeOut' }),
+        ranged || this.tween({ targets: sa, x: hx, y: hy, duration: 200, delay: 60 * this.speed, ease: 'Quad.easeOut' }),
+      ]);
+    } finally {
+      [sa, sd].forEach((s, i) => s.setPosition(state[i].x, state[i].y).setDepth(state[i].depth)
+        .setFlipX(state[i].flipX).setTint(state[i].tint).setTintMode(Phaser.TintModes.MULTIPLY));
+    }
   }
 
   /** onImpact 同步命中兵力；onActionEnd 在攻击动画结束、伤害飘字前收起对阵条。 */
@@ -765,11 +965,15 @@ export class BattleScene extends Phaser.Scene {
           this.cameras.main.startFollow(s, false, 0.2, 0.2);
         }
         s.setDepth(7); // 走子时提起来，压在别的棋子上面
+        const [endX, endY] = ev.path[ev.path.length - 1];
+        const [fromX, fromY] = ev.path.at(-2) ?? [endX, endY];
+        if (ev.path.length > 1) this.mapPoses.set(u.slot, { x: endX, y: endY,
+          pose: caocaoFacing(endX - fromX, endY - fromY, facesLeft(b, u) ? 1 : 2) });
         if (!this.speed || ev.path.length < 2) {
           if (ev.path.length > 1) playSfx('step', 0.85);
-          const [x, y] = ev.path[ev.path.length - 1];
-          s.setPosition(mid(x), mid(y)).setDepth(2 + y / 100).setFlipX(this.mirror && facesLeft(b, u));
-          await this.focus(x, y, true);
+          s.setPosition(mid(endX), mid(endY)).setDepth(2 + endY / 100).setFlipX(this.mirror && facesLeft(b, u));
+          this.paintToken(s, u, false);
+          await this.focus(endX, endY, true);
           this.cameras.main.stopFollow();
           this.autoFollowing = false;
           break;
@@ -788,28 +992,31 @@ export class BattleScene extends Phaser.Scene {
             }
             if (x !== x0 && this.mirror) s.setFlipX(x < x0);
             s.setPosition(mid(x0 + (x - x0) * k), mid(y0 + (y - y0) * k));
-            s.setFrame(this.frameOf(u, false, k < 0.5));
+            this.paintToken(s, u, false, k < 0.5,
+              caocaoFacing(x - x0, y - y0, facesLeft(b, u) ? 1 : 2));
           } });
         } finally {
           this.moving.delete(ev.slot);
           this.cameras.main.stopFollow();
           this.autoFollowing = false;
         }
-        s.setFrame(this.frameOf(u, false, false));
-        s.setFlipX(this.mirror && facesLeft(b, u)); // 站定后保留规则层记录的最后移动朝向
+        this.paintToken(s, u, false);
+        s.setFlipX(!s.texture.key.startsWith('actor:caocao/') && this.mirror && facesLeft(b, u)); // 原棋子使用规则层的左右朝向
         s.setDepth(2 + ev.path[ev.path.length - 1][1] / 100);
         break;
       }
       case 'hit': {
         const [a, d] = [unit(ev.a), unit(ev.d)];
-        this.tk(a.slot).setFlipX(this.mirror && facesLeft(b, a, d));
         const defenderHp = this.hpOf(d.slot);
-        this.hp.set(d.slot, defenderHp - ev.dmg);
+        const cutin = !this.gridCombat && this.hasCutin(a, d);
         // 有特写时横幅盖住战场，镜头不必再慢慢卷过去（那 300ms 全成了出手前的空等）。
-        await this.focus(a.x, a.y, this.speed > 0 && this.hasCutin(a, d), d);
-        const impact = () => { const fx = sfxOf(ev, b); if (fx) playSfx(fx); onImpact?.(); };
+        await this.focus(a.x, a.y, this.speed > 0 && cutin, d);
+        const impact = () => { this.hp.set(d.slot, defenderHp - ev.dmg); const fx = sfxOf(ev, b); if (fx) playSfx(fx); onImpact?.(); };
         if (!this.speed) impact();
-        else if (this.hasCutin(a, d)) await this.cutin(a, d, defenderHp, impact);
+        else if (cutin) {
+          this.aimToken(a, d); this.aimToken(d, a);
+          await this.cutin(a, d, defenderHp, impact);
+        }
         else await this.strike(a, d, impact);
         onActionEnd?.();
         await this.float(d, `-${ev.dmg}`, '#ffcf55');
@@ -817,7 +1024,7 @@ export class BattleScene extends Phaser.Scene {
       }
       case 'castbegin': {
         const a = unit(ev.slot);
-        this.tk(a.slot).setFlipX(this.mirror && facesLeft(b, a));
+        this.aimToken(a);
         await this.focus(a.x, a.y);
         await this.castBegin(a, ev.id);
         break;

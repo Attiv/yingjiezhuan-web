@@ -15,7 +15,7 @@ import { TRAINER_PASSWORD, clampExp, clampGold, clampLevel, equipBest, giveItem,
 import { TB, atk, attackTargets, bySlot, def, friendly, itemName, knownStrategies, maxHp, maxMp, moveBudget, rangeCells, terrainAt, terrainDef, unitAt, weatherName } from './rules/core';
 import { canStop, reachField } from './rules/move';
 import { aiStep, autoPhase, canCommand, castTargets, doAttack, doCast, doCastAll, doDrop, doGive, doItem, doItemAll, doMove, doWait, endPhase, giveTargets, harvest, itemTargets, levelById, levelOf, newBattle, registerLevel, undoMove } from './rules/turn';
-import type { Battle, Ev, Flag, Unit } from './rules/types';
+import type { Battle, CombatMode, Ev, Flag, Unit } from './rules/types';
 import { BattleScene, CELL, RES, VIEW_H, VIEW_W, sideOf } from './scene';
 import { checkScript, currentStep, nextStep, restoreStoryPosition, startStory, testFlag, type Shown, type Story, type StoryApi, type Step } from './story';
 import { initScript, scriptLabel, toggleScript } from './zh';
@@ -42,6 +42,16 @@ const ANIM_SPEEDS = [
   { v: 1.6, label: '慢' },
   { v: 2.5, label: '很慢' },
 ] as const;
+// 一个模式决定反击规则、地图棋子、交锋形式和血条；不能再让两个开关互相矛盾。
+const COMBAT_MODE_KEY = 'yjz.combat-mode';
+const readCombatMode = (): CombatMode => {
+  try {
+    const explicit = localStorage.getItem(COMBAT_MODE_KEY);
+    if (explicit === 'normal' || explicit === 'special') return explicit;
+    return localStorage.getItem('yjz.battle-mode') === 'grid' ? 'special' : 'normal';
+  } catch { return 'normal'; }
+};
+let combatMode = readCombatMode();
 const readAnimSpeed = () => {
   const raw = localStorage.getItem(ANIM_SPEED_KEY);
   if (raw === null) return 2; // 没设过就是标准；Number(null) 是 0，别落到「瞬时」档
@@ -86,6 +96,7 @@ const params = new URLSearchParams(location.search);
 
 const $ = (id: string) => document.getElementById(id)!;
 const moreDialog = $('more') as HTMLDialogElement;
+const modePicker = $('mode-picker') as HTMLDialogElement;
 $('stage').addEventListener('dragstart', (e) => e.preventDefault());
 const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 /** 头像路径；杂兵没有武将头像（face 是 clsN），用一张通用像。 */
@@ -205,6 +216,11 @@ function renderTurn() {
   syncBattleMusic(); // 回合 / 阶段事件都会走到这里，曲子跟着阶段换
 }
 
+/** 特殊模式只去掉兵力条，数值、士气条和策略条仍按原样显示。 */
+const hpBar = (hp: number, max: number) => combatMode === 'special'
+  ? ''
+  : `<span class="bar hp"><i style="width:${Math.round((100 * hp) / max)}%"></i></span>`;
+
 function renderUnit(u: Unit | null = shown) {
   shown = u;
   if (!u) return void ($('unit').innerHTML = '<p class="empty">把光标移到部队上查看状态。</p>');
@@ -222,7 +238,7 @@ function renderUnit(u: Unit | null = shown) {
   $('unit').innerHTML =
     `<div class="head"><div class="face" style="${faceStyle(u.face)}"></div><div>` +
     `<h2 class="side-${cls}">${esc(u.name)}</h2><div>${label}　${TB.classNames[u.cls]}</div><div>等级 ${u.level}　经验 ${u.exp}</div></div></div>` +
-    `<dl><dt>兵力</dt><dd>${bar('hp', u.hp, max)}${u.hp}/${max}</dd>` +
+    `<dl><dt>兵力</dt><dd>${hpBar(u.hp, max)}${u.hp}/${max}</dd>` +
     `<dt>士气</dt><dd>${bar('', u.morale, 100)}${u.morale}</dd>` +
     `<dt>策略值</dt><dd>${bar('mp', u.mp, mpMax)}${u.mp}/${mpMax}</dd></dl>` +
     `<div class="stats"><div><span>攻击</span>${atk(u)}</div><div><span>防御</span>${def(u)}</div><div><span>移动</span>${moveBudget(u)}</div>` +
@@ -308,7 +324,7 @@ async function present(evs: Ev[]) {
     if (ev.t === 'drama') await playScene(ev.scene);
     else if (ev.t === 'talk') await talk(ev.who, ev.text);
     else if (ev.t === 'spawn') await banner(spawnTitle(ev));
-    else if (ev.t === 'hit' && scene.speed) await clash(ev);
+    else if (ev.t === 'hit' && scene.speed && b.combatMode === 'normal') await clash(ev);
     else await scene.play(ev);
   }
   scene.sync();
@@ -316,14 +332,14 @@ async function present(evs: Ev[]) {
   renderUnit(shown);
 }
 
-/** 攻击时地图上方的对阵条：双方头像、名字和兵力，命中的一刻守方兵力条掉下去。 */
+/** 特写对阵条：双方头像、名字和兵力；命中时同步数值，正常模式也更新兵力条。 */
 async function clash(ev: Extract<Ev, { t: 'hit' }>) {
   const [a, d] = [bySlot(b, ev.a)!, bySlot(b, ev.d)!];
   const before = scene.hpOf(d.slot);
   const side = (u: Unit, hp: number, cls: string) => {
     const max = maxHp(u.cls, u.level);
     return `<div class="${cls}"><div class="face" style="${faceStyle(u.face)}"></div><div class="who">` +
-      `<b class="side-${SIDE[sideOf(u)][0]}">${esc(u.name)}</b><span class="bar hp"><i style="width:${Math.round((100 * hp) / max)}%"></i></span>` +
+      `<b class="side-${SIDE[sideOf(u)][0]}">${esc(u.name)}</b>${hpBar(hp, max)}` +
       `<span class="n">${hp}</span></div></div>`;
   };
   const el = $('clash');
@@ -342,7 +358,8 @@ async function clash(ev: Extract<Ev, { t: 'hit' }>) {
   try {
     await scene.play(ev, () => {
       const after = before - ev.dmg;
-      (el.querySelector('.r .bar i') as HTMLElement).style.width = `${Math.round((100 * after) / maxHp(d.cls, d.level))}%`;
+      const bar = el.querySelector<HTMLElement>('.r .bar.hp i');
+      if (bar) bar.style.width = `${Math.round((100 * after) / maxHp(d.cls, d.level))}%`;
       el.querySelector('.r .n')!.textContent = String(after);
     }, hide);
   } finally { hide(); }
@@ -1402,6 +1419,9 @@ function validSave(d: SaveData | null | undefined): SaveData | null {
   const position = CAMPAIGN.steps[st.pc];
   if (!bt) return d!;
   const step = position;
+  if (typeof bt !== 'object' || Array.isArray(bt)) return null;
+  if (!Object.prototype.hasOwnProperty.call(bt, 'combatMode')) bt.combatMode = 'normal';
+  if (bt.combatMode !== 'normal' && bt.combatMode !== 'special') return null;
   const ok = step?.t === 'battle' && step.level === bt.level && lvOf(bt.level) &&
     Array.isArray(bt.units) && Array.isArray(bt.terrain) && bt.terrain.length === bt.w * bt.h &&
     typeof bt.rng === 'number' && bt.stage === 'player' && !!bt.vars;
@@ -2181,24 +2201,28 @@ $('screen').addEventListener('click', (e) => {
   if (go === 'load') openSaveList('load');
   if (go === 'import') openSaveList('load');
   if (go === 'script') toggleScriptMode();
+  if (go === 'mode') openModePicker();
   if (go === 'support') openSupport();
   if (go === 'more') openMore();
   if (go === 'title') showTitle();
 });
 
 function showTitle(note = '') {
+  syncCombatModeButton();
   mode = 'over';
   bgmKey = '';
   playBgm(TITLE_BGM, true);
   screen(
     '<div class="seal">非官方<br>復刻</div><h1>三國志英傑傳</h1>' +
     `<p class="sub">${selectedStory ? `獨立劇情：${esc(CAMPAIGN.title)}` : 'PC DOS 繁體中文版 全流程復刻'}</p>` +
-    '<p class="credit">畫面、劇本、地圖、兵種、頭像與音樂均取自原版《三國志英傑傳》DOS 版，逐像素還原。詳見 docs/assets.md。</p>' +
-    `<div class="row"><button class="btn" data-go="start">開始新遊戲</button><button class="btn" data-go="load"${hasSaves() ? '' : ' disabled'}>讀取存檔</button>` +
-    '<button class="btn" data-go="import">导入存档</button>' +
-    `<button class="btn" data-go="script" data-script-label>${scriptLabel()}</button></div>` +
-    '<div class="row title-extras"><button class="btn" data-go="support">支持</button><button class="btn" data-go="more">更多</button></div>' +
-    (note ? `<p class="sub" style="margin:10px 0 0">${esc(note)}</p>` : ''));
+    '<p class="credit">正常模式採用原版 DOS 戰場；特殊模式改用格子交戰。詳見 docs/assets.md。</p>' +
+    '<div class="row title-primary"><button class="btn" data-go="start">開始新遊戲</button>' +
+    `<button class="btn" data-go="load"${hasSaves() ? '' : ' disabled'}>讀取存檔</button>` +
+    '<button class="btn" data-go="import">导入存档</button></div>' +
+    '<div class="row title-extras"><button class="btn" data-go="mode" data-open-mode aria-haspopup="dialog" aria-controls="mode-picker">模式</button>' +
+    `<button class="btn" data-go="script" data-script-label>${scriptLabel()}</button>` +
+    '<button class="btn" data-go="support">支持</button><button class="btn" data-go="more">更多</button></div>' +
+    (note ? `<p class="sub title-note">${esc(note)}</p>` : ''), false, 'title-card');
 }
 function closeGuide() {
   guideOpen = false;
@@ -2400,13 +2424,16 @@ function begin(d: Battle | null, slots?: Record<string, [number, number]>) {
   const step = currentStep(CAMPAIGN, story) as Extract<Shown, { t: 'battle' }> | null;
   if (d) {
     b = d;
+    combatMode = b.combatMode;
+    syncCombatModeButton();
+    try { localStorage.setItem(COMBAT_MODE_KEY, combatMode); } catch { /* 本次读档仍以战斗字段为准 */ }
     restoreBattleControl(b);
   }
   else {
     if (!step) throw new Error('流程没有停在战斗上');
     const lv = lvOf(step.level)!;
     const deploy = story.deploy.length ? story.deploy : defaultDeploy(step.level, story.party, story.roster);
-    ({ b, evs } = newBattle(lv, SEED(), story.roster, { deploy, flags: story.flags, slots }));
+    ({ b, evs } = newBattle(lv, SEED(), story.roster, { deploy, flags: story.flags, slots, combatMode }));
   }
   const lv = levelOf(b);
   shown = sel = pick = null;
@@ -2431,6 +2458,36 @@ let scriptBtn: HTMLButtonElement | null = null;
 const syncSfxButton = () => { if (sfxBtn) sfxBtn.textContent = sfxEnabled() ? '音效 開' : '音效 關'; };
 const syncCameraButton = () => { if (cameraBtn) cameraBtn.textContent = cameraFollow ? '镜头跟随 开' : '镜头跟随 关'; };
 const syncSpeedButton = () => { if (speedBtn) speedBtn.textContent = `移动速度 ${ANIM_SPEEDS[animSpeedIndex].label}`; };
+const syncCombatModeButton = () => {
+  $('stage').dataset.combatMode = combatMode;
+  for (const el of modePicker.querySelectorAll<HTMLButtonElement>('[data-mode-choice]')) {
+    el.setAttribute('aria-pressed', String(el.dataset.modeChoice === combatMode));
+  }
+};
+function openModePicker() {
+  if (modePicker.open) return;
+  syncCombatModeButton();
+  modePicker.showModal();
+  modePicker.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
+}
+modePicker.addEventListener('click', (event) => {
+  const choice = (event.target as Element).closest<HTMLButtonElement>('[data-mode-choice]')?.dataset.modeChoice;
+  if (choice === 'normal' || choice === 'special') {
+    setCombatMode(choice);
+    modePicker.close();
+  }
+});
+const setCombatMode = (next: CombatMode) => {
+  combatMode = next;
+  if (typeof b !== 'undefined') {
+    b.combatMode = combatMode;
+    scene.refreshBattleSprites();
+    renderUnit(shown);
+  }
+  try { localStorage.setItem(COMBAT_MODE_KEY, combatMode); } catch { /* 存储不可用时仍允许本次切换 */ }
+  syncCombatModeButton();
+  playSfx('confirm', 0.75);
+};
 /** 右下系统菜单和标题上的按钮都标出当前字形；标签本身用简体写，不参与转换。 */
 const syncScriptButton = () => {
   if (scriptBtn) scriptBtn.textContent = scriptLabel();
@@ -2456,6 +2513,7 @@ const sysButtons: [string, string, () => void][] = [
   [sfxEnabled() ? '音效 開' : '音效 關', '', () => { toggleSfx(); syncSfxButton(); playSfx('confirm', 0.75); }],
   [cameraFollow ? '镜头跟随 开' : '镜头跟随 关', 'camera-toggle', toggleCameraFollow],
   [`移动速度 ${ANIM_SPEEDS[animSpeedIndex].label}`, 'speed-toggle', cycleAnimSpeed],
+  ['模式', 'mode-open', openModePicker],
   [scriptLabel(), 'script-toggle', toggleScriptMode],
   ['本关攻略', 'guide-toggle', () => openGuide()],
   ['胜利条件', '', () => void talk('', `胜利：${b.objective}。失败：主将撤退，或 ${levelOf(b).turnLimit} 回合内未能取胜。`)],
@@ -2478,6 +2536,11 @@ $('sys').replaceChildren(...sysButtons.map(([label, cls, on]) => {
   if (label.startsWith('音效')) (btn.dataset.sfx = '1'), (sfxBtn = btn);
   if (label.startsWith('镜头跟随')) (btn.dataset.camera = '1'), (cameraBtn = btn);
   if (label.startsWith('移动速度')) (btn.dataset.speed = '1'), (speedBtn = btn);
+  if (cls === 'mode-open') {
+    btn.dataset.openMode = '';
+    btn.setAttribute('aria-haspopup', 'dialog');
+    btn.setAttribute('aria-controls', 'mode-picker');
+  }
   if (label.startsWith('文字')) (btn.dataset.script = '1'), (scriptBtn = btn);
   return btn;
 }));
@@ -2486,7 +2549,7 @@ $('sys').replaceChildren(...sysButtons.map(([label, cls, on]) => {
 initScript();
 
 document.addEventListener('keydown', (e) => {
-  if (isSupportOpen() || moreDialog.open) return;
+  if (isSupportOpen() || moreDialog.open || modePicker.open) return;
   if (e.key === 'Escape' && guideOpen) return closeGuide();
   if (e.key === 'Escape' && saveListEl()?.hidden === false) return closeSaveList();
   if (e.key === 'Escape' && trainerOpen) return closeTrainer();
@@ -2589,6 +2652,7 @@ function fit() {
   document.body.classList.toggle('compact-battle', compact);
   document.body.classList.toggle('portrait-battle', portraitBattle);
   const sys = $('sys');
+  sys.inert = !inBattle; // prevent keyboard/screen reader from reaching commands behind the title or story
   if (touch && sys.parentElement !== document.body) document.body.append(sys);
   else if (!touch && sys.parentElement !== $('side')) { $('side').append(sys); closeTouchSystem(); }
   const availableW = Math.max(1, width - left - right);
@@ -2688,7 +2752,7 @@ game.events.once('ready', () => {
     scene.onCell = (x, y) => void onCell(x, y);
     scene.onCancel = cancel;
     // 下令菜单、对白与演出进行中锁定手动镜头，避免菜单脱离部队或抢过自动跟随。
-    scene.canPan = () => (mode === 'idle' || mode === 'unit' || mode === 'target') && !answer && !trainerOpen && !gateOpen && !isSupportOpen() && $('screen').hidden && saveListEl()?.hidden !== false && !document.body.classList.contains('system-open');
+    scene.canPan = () => (mode === 'idle' || mode === 'unit' || mode === 'target') && !answer && !trainerOpen && !gateOpen && !isSupportOpen() && !modePicker.open && $('screen').hidden && saveListEl()?.hidden !== false && !document.body.classList.contains('system-open');
     scene.onCameraChange = () => scene.drawMinimap(minimap);
     let minimapAt = 0;
     scene.events.on('postupdate', () => {
@@ -2706,7 +2770,7 @@ game.events.once('ready', () => {
     if (import.meta.env.DEV) {
       // 仅开发模式：供调试与自动化测试读取状态
       if (params.has('fast')) (scene.speed = 0), (autoTalk = true);
-      Object.assign(window, { __yjz: { get b() { return b; }, get story() { return story; }, get mode() { return mode; }, get bgm() { return bgmKey; }, get bgmSrc() { return audio.src; }, bgmLog: () => [...bgmLog], banners: () => [...banners], scene, level: lvOf, sfx: sfxLog, sfxDiagnostics, sfxEnabled, duel: playDuel, banner, openSaveList, saveStorage: { getItem: (key: string) => saveStorage.getItem(key), setItem: (key: string, value: string) => { saveStorage.setItem(key, value); if (key === SAVE_LIST_KEY) saveListCache = parseStoredList(value); if (key === AUTO_SAVE_KEY) { try { const entry = JSON.parse(value) as SaveEntry; autoSaveCache = entry?.battle && validSave(entry) ? entry : null; } catch { autoSaveCache = null; } } return saveStorage.flush(); }, removeItem: (key: string) => { saveStorage.removeItem(key); if (key === SAVE_LIST_KEY) saveListCache = blankList(); if (key === AUTO_SAVE_KEY) autoSaveCache = null; return saveStorage.flush(); }, flush: () => saveStorage.flush() }, get trainerOpen() { return trainerOpen; }, get gateOpen() { return gateOpen; } } });
+      Object.assign(window, { __yjz: { get b() { return b; }, get story() { return story; }, get mode() { return mode; }, get battlePresentation() { return combatMode === 'special' ? 'grid' : 'cutin'; }, get combatMode() { return combatMode; }, get bgm() { return bgmKey; }, get bgmSrc() { return audio.src; }, bgmLog: () => [...bgmLog], banners: () => [...banners], scene, level: lvOf, sfx: sfxLog, sfxDiagnostics, sfxEnabled, duel: playDuel, banner, present, openSaveList, saveStorage: { getItem: (key: string) => saveStorage.getItem(key), setItem: (key: string, value: string) => { saveStorage.setItem(key, value); if (key === SAVE_LIST_KEY) saveListCache = parseStoredList(value); if (key === AUTO_SAVE_KEY) { try { const entry = JSON.parse(value) as SaveEntry; autoSaveCache = entry?.battle && validSave(entry) ? entry : null; } catch { autoSaveCache = null; } } return saveStorage.flush(); }, removeItem: (key: string) => { saveStorage.removeItem(key); if (key === SAVE_LIST_KEY) saveListCache = blankList(); if (key === AUTO_SAVE_KEY) autoSaveCache = null; return saveStorage.flush(); }, flush: () => saveStorage.flush() }, get trainerOpen() { return trainerOpen; }, get gateOpen() { return gateOpen; } } });
     }
     if (demo) {
       // 演示流程的特写演员是现画的一张图集，直接放进贴图缓存，清单里按键引用
@@ -2719,7 +2783,7 @@ game.events.once('ready', () => {
     // 开局先找到第一场战斗，把它的地图摆在标题画面背后
     const first = CAMPAIGN.steps.find((s) => s.t === 'battle') as Extract<Step, { t: 'battle' }> | undefined;
     const lv = (first ? lvOf(first.level) : level('sishui')) ?? DEMO_LEVELS[0];
-    b = newBattle(lv, 1).b;
+    b = newBattle(lv, 1, undefined, { combatMode }).b;
     void scene.setBattle(b);
     renderUnit(null);
     fit();

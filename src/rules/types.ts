@@ -38,6 +38,7 @@ export interface Unit {
 export type Roster = Record<string, { level: number; exp: number; items: number[]; cls?: number; lead?: number; str?: number; int?: number; trainerCopy?: boolean }>;
 
 export type Stage = 'player' | 'ally' | 'enemy' | 'won' | 'lost';
+export type CombatMode = 'normal' | 'special';
 
 /** 完整战斗状态：整个对象可直接 JSON 序列化，就是存档内容。 */
 export interface Battle {
@@ -48,6 +49,7 @@ export interface Battle {
   units: Unit[];
   round: number; // 当前回合（从 1 开始）
   stage: Stage;
+  combatMode: CombatMode;
   weather: number; // 原版天气索引 0–5
   rng: number; // 随机数状态
   gold: number;

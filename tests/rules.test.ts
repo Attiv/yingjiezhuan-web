@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { aiOrder, decide } from '../src/rules/ai';
-import { expGain, physical, setMorale, upkeep } from '../src/rules/combat';
-import { atk, attackTargets, bySlot, def, maxHp, maxMp, rand, rangeCells } from '../src/rules/core';
+import { expGain, physical, physicalAttack, setMorale, upkeep } from '../src/rules/combat';
+import { atk, attackTargets, bySlot, def, maxHp, maxMp, rand, rangeCells, TB } from '../src/rules/core';
 import { canStop, reachField } from '../src/rules/move';
 import { aiStep, canCommand, doAttack, doItem, doMove, doWait, endPhase, newBattle, script, undoMove, type Level, type UnitInit } from '../src/rules/turn';
 import type { Battle, Ev } from '../src/rules/types';
@@ -141,6 +141,91 @@ describe('物理攻击', () => {
     expect(bySlot(b, 15)!.morale).toBeLessThan(100);
     expect(bySlot(b, 0)!.acted).toBe(true);
     expect(bySlot(b, 0)!.hp).toBe(500);
+  });
+  it('特殊模式下每个有攻击范围的兵种都能按自身范围反击一次', () => {
+    let covered = 0;
+    for (let cls = 0; cls < TB.range.length; cls++) {
+      if (TB.range[cls] === 255) continue;
+      const b = start(level([unit(0, cls, 20, 4, 4), unit(15, cls, 20, 6, 6)], { w: 9, h: 9 }));
+      b.combatMode = 'special';
+      const [a, d] = pair(b);
+      const [x, y] = rangeCells(b, 4, 4, TB.range[cls])[0];
+      Object.assign(a, { x, y, hp: 5000, morale: 100, str: 50 });
+      Object.assign(d, { x: 4, y: 4, hp: 5000, morale: 100, str: 50 });
+      expect(attackTargets(b, a)).toContain(d);
+      expect(attackTargets(b, d)).toContain(a);
+      expect(physicalAttack(b, a, d).filter((e) => e.t === 'hit')).toEqual([
+        { t: 'hit', a: 0, d: 15, dmg: expect.any(Number), morale: expect.any(Number), counter: false },
+        { t: 'hit', a: 15, d: 0, dmg: expect.any(Number), morale: expect.any(Number), counter: true },
+      ]);
+      covered++;
+    }
+    expect(covered).toBe(18); // 兵种 17 的范围码为 255，不具备普通攻击。
+  });
+  it('特殊模式不允许盲区、射程外、混乱、击破或离图守方反击', () => {
+    const make = (aCls: number, dCls: number, ax: number, ay: number, dx: number, dy: number) => {
+      const b = start(level([unit(0, aCls, 20, ax, ay), unit(15, dCls, 20, dx, dy)], { w: 9, h: 9 }));
+      b.combatMode = 'special';
+      bySlot(b, 0)!.hp = bySlot(b, 15)!.hp = 5000;
+      return b;
+    };
+    const blind = make(0, 3, 4, 3, 4, 4); // 弓兵系的相邻十字盲区
+    expect(physicalAttack(blind, ...pair(blind)).filter((e) => e.t === 'hit')).toHaveLength(1);
+
+    const outOfRange = make(3, 0, 4, 2, 4, 4); // 弓兵能打到两格外，短兵守方够不到
+    expect(physicalAttack(outOfRange, ...pair(outOfRange)).filter((e) => e.t === 'hit')).toHaveLength(1);
+
+    const confused = make(0, 0, 4, 3, 4, 4);
+    bySlot(confused, 15)!.confused = true;
+    expect(physicalAttack(confused, ...pair(confused)).filter((e) => e.t === 'hit')).toHaveLength(1);
+
+    const lethal = make(0, 0, 4, 3, 4, 4);
+    bySlot(lethal, 15)!.hp = 1;
+    expect(physicalAttack(lethal, ...pair(lethal)).filter((e) => e.t === 'hit')).toHaveLength(1);
+
+    const offMap = make(0, 0, 0, 4, 1, 4);
+    bySlot(offMap, 15)!.x = -1; // 合法关卡启动后模拟离图部队；关卡校验本身拒绝图外初始位置。
+    expect(physicalAttack(offMap, ...pair(offMap)).filter((e) => e.t === 'hit')).toHaveLength(1);
+  });
+  it('特殊反击同样适用于玩家守方；已行动的远程守方能反击其对角射程内的来敌', () => {
+    const b = start(level([unit(0, 3, 20, 3, 3), unit(15, 3, 20, 4, 4)]));
+    b.combatMode = 'special';
+    const [defender, attacker] = pair(b);
+    Object.assign(defender, { hp: 5000, acted: true });
+    attacker.hp = 5000;
+    const hits = physicalAttack(b, attacker, defender).filter(e => e.t === 'hit');
+    expect(hits.map(e => [e.a, e.d, e.counter])).toEqual([[15, 0, false], [0, 15, true]]);
+  });
+  it('特殊模式不为无普通射程的兵种编造一格攻击，也不允许打击友军', () => {
+    const b = start(level([unit(0, 0, 20, 3, 3), unit(1, 0, 20, 3, 4), unit(15, 17, 20, 4, 3)]));
+    b.combatMode = 'special';
+    const [a, d] = pair(b);
+    a.hp = d.hp = 5000;
+    expect(attackTargets(b, d)).toEqual([]);
+    expect(attackTargets(b, a)).not.toContain(bySlot(b, 1));
+    const allyHp = bySlot(b, 1)!.hp;
+    expect(() => doAttack(b, a.slot, 1)).toThrow('目标不在攻击范围内');
+    expect(bySlot(b, 1)!.hp).toBe(allyHp);
+    expect(doAttack(b, a.slot, d.slot).filter(e => e.t === 'hit')).toHaveLength(1);
+  });
+  it('正常模式保留原反击骰；特殊模式不额外消耗反击 RNG', () => {
+    const make = (combatMode: Battle['combatMode']) => {
+      const b = start(level([unit(0, 6, 20, 3, 4), unit(15, 9, 20, 4, 4)], { w: 9, h: 9 }), 123);
+      b.combatMode = combatMode;
+      bySlot(b, 0)!.hp = bySlot(b, 15)!.hp = 5000;
+      bySlot(b, 15)!.str = 100;
+      return b;
+    };
+    const normal = make('normal');
+    const expectedNormal = { rng: normal.rng };
+    rand(expectedNormal, 150);
+    physicalAttack(normal, ...pair(normal));
+    expect(normal.rng).toBe(expectedNormal.rng);
+
+    const special = make('special');
+    const initialRng = special.rng;
+    physicalAttack(special, ...pair(special));
+    expect(special.rng).toBe(initialRng);
   });
 });
 const pair = (b: Battle) => [bySlot(b, 0)!, bySlot(b, 15)!] as const;

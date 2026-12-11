@@ -6,3 +6,6 @@ dist-story-people/
 *.log
 .workbuddy/
 __pycache__/
+
+# 用户仅供本机自用的战场贴图。缺包时工程自动回退，不能提交、发布。
+/src/local-caocao/

@@ -1,4 +1,4 @@
-import { TB, atk, bySlot, def, foes, friendly, idiv, isRain, knownStrategies, maxHp, rand, rangeCells, terrainAt, terrainDef, unitAt } from './core';
+import { TB, atk, attackTargets, bySlot, def, foes, friendly, idiv, inside, isRain, knownStrategies, maxHp, rand, rangeCells, terrainAt, terrainDef, unitAt } from './core';
 import type { ItemSpec } from '../data/items';
 import { strategySpec } from '../data/strategies';
 import { facesLeft } from '../facing';
@@ -82,10 +82,13 @@ function strike(b: Battle, a: Unit, d: Unit, counter: boolean, evs: Ev[]): void 
   const sub = counter ? 7 : TB.subtype[a.cls];
   if (!counter && a.cls >= 3 && a.cls <= 5) for (let i = 0; i < 8; i++) rand(b, 16);
   const { dmg, morale } = physical(b, a, d, counter);
-  // 只有子类型为 0 的兵种会掷反击骰；先掷再看条件，保持随机数消耗顺序
-  const roll = TB.subtype[d.cls] === 0 ? rand(b, 150) : -1;
+  // 正常模式先掷反击骰；特殊模式完全跳过该骰，改查守方自身射程。
+  const special = b.combatMode === 'special';
+  const roll = !special && TB.subtype[d.cls] === 0 ? rand(b, 150) : -1;
   const lethal = dmg === d.hp;
-  const mayCounter = roll >= 0 && d.str > roll && [0, 2, 5].includes(sub) && !lethal;
+  const mayCounter = !counter && !lethal && (special
+    ? d.on && inside(b, d.x, d.y) && attackTargets(b, d).includes(a)
+    : roll >= 0 && d.str > roll && [0, 2, 5].includes(sub));
   const gain = expGain(a, d, dmg);
   d.hp -= dmg;
   evs.push({ t: 'hit', a: a.slot, d: d.slot, dmg, morale, counter });
