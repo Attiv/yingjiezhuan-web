@@ -1,8 +1,8 @@
 import type { Actor } from './scene';
 import type { Unit } from './rules/types';
 
-/** 本机素材包可选；原创/原版英杰传回退不需要这些文件。不得提交、上线用户提供的图。 */
-const png = import.meta.glob<string>('./local-caocao/*.png', { eager: true, query: '?url', import: 'default' });
+/** 随项目的运行图集开箱可用；本机实验素材仍可通过被 Git 忽略的目录覆盖。 */
+const png = import.meta.glob<string>(['./battle-atlases/*.png', './local-caocao/*.png'], { eager: true, query: '?url', import: 'default' });
 const byClass: Readonly<Record<number, string>> = {
   0: 'sword', 1: 'heavy-infantry', 3: 'archer', 4: 'crossbow', 6: 'light-cavalry',
   7: 'heavy-cavalry', 8: 'heavy-cavalry', 9: 'bandit', 10: 'bandit-chief', 11: 'bandit',
@@ -75,19 +75,23 @@ export type SpriteFacing = 0 | 1 | 2 | 3;
 /** 源图四向行序：前、左、右、后；同格只保留已有方向。 */
 export const caocaoFacing = (dx: number, dy: number, fallback: SpriteFacing): SpriteFacing =>
   dx && Math.abs(dx) >= Math.abs(dy) ? (dx < 0 ? 1 : 2) : dy ? (dy < 0 ? 3 : 0) : fallback;
-const url = (id: string) => png['./local-caocao/' + id + '.png'];
+const url = (id: string) => png['./local-caocao/' + id + '.png'] ?? png['./battle-atlases/' + id + '.png'];
 const actors = new Map<string, readonly Actor[]>();
 const uniforms = ['red', 'green', 'blue'] as const; // 我军、友军、敌军（同 sideOf 顺序）
 export function caocaoActors(u: SpriteUnit, special = false, side?: 0 | 1 | 2): readonly Actor[] | undefined {
-  const profile = caocaoProfile(u, id => Boolean(url(id)), special);
-  if (!profile) return;
-  const uniform = side === undefined ? '' : `${profile}--${uniforms[side]}`;
-  return posesFor(uniform && url(uniform) ? uniform : profile);
+  const atlasFor = (id: string) => {
+    const uniform = `${id}--${uniforms[side ?? 0]}`;
+    // 通用造型只随项目分发实际用到的三方配色，不额外放一份未着色的素材。
+    return url(uniform) ? uniform : url(id) ? id : undefined;
+  };
+  const profile = caocaoProfile(u, id => Boolean(atlasFor(id)), special);
+  const atlas = profile && atlasFor(profile);
+  return atlas ? posesFor(atlas) : undefined;
 }
-/** 保持立即换兵种/切模式；有完整三色的通用棋子无需另占一张基础 GPU 贴图。 */
-export function allLocalCaocaoActors(): Actor[] {
-  return Object.keys(png).map(path => path.slice('./local-caocao/'.length, -4))
-    .filter(id => !uniforms.every(color => url(`${id}--${color}`))).flatMap(posesFor);
+/** 保持立即换兵种/切模式；不为完整三色组重复加载可选的基础图。 */
+export function allCaocaoActors(): Actor[] {
+  return [...new Set(Object.keys(png).map(path => path.slice(path.lastIndexOf('/') + 1, -4)))]
+    .filter(id => id !== 'snake' && !uniforms.every(color => url(`${id}--${color}`))).flatMap(posesFor);
 }
 function posesFor(profile: string): readonly Actor[] {
   let poses = actors.get(profile);

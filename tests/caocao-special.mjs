@@ -22,9 +22,8 @@ try {
   await page.waitForFunction(() => window.__yjz?.scene?.tokens?.size > 0);
   const normal = await currentState();
   const installed = await page.evaluate(() => window.__yjz.scene.textures.exists('actor:caocao/liu-bei-foot'));
-  if (!installed && !process.env.REQUIRE_LOCAL_CAOCAO) {
-    console.log('跳过本机专用素材测例（未安装）');
-  } else {
+  assert.ok(installed, '干净检出也必须包含随仓库提供的素材包');
+  {
     assert.equal(normal.combatMode, 'normal');
     assert.equal(normal.local, false, '正常模式不得混入素材包棋子');
     await choose('special');
@@ -56,7 +55,7 @@ try {
         for (const u of b.units) {
           const token = scene.tokens.get(u.slot);
           assert(token.texture.key.startsWith('actor:caocao/') && token.texture.key.endsWith('--' + color) && token.displayWidth === 96 && token.displayHeight === 96,
-            `${color}方全兵种 ${u.cls} 本机图色不匹配 ${token.texture.key}`);
+            `${color}方全兵种 ${u.cls} 运行图色不匹配 ${token.texture.key}`);
         }
       }
       b.units = [

@@ -7,5 +7,5 @@ dist-story-people/
 .workbuddy/
 __pycache__/
 
-# 用户仅供本机自用的战场贴图。缺包时工程自动回退，不能提交、发布。
+# 导入脚本的本机工作输出；随分支的必要运行贴图单独维护在 src/battle-atlases/。
 /src/local-caocao/

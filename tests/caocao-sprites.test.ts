@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { caocaoActors, caocaoFacing, caocaoProfile } from '../src/caocao-sprites';
+import { allCaocaoActors, caocaoActors, caocaoFacing, caocaoProfile } from '../src/caocao-sprites';
 import game from '../src/data/game.json';
 
 const select = (key: string, cls: number, can = (_: string) => true) => caocaoProfile({ key, name: key, cls }, can, true);
@@ -36,16 +36,15 @@ describe('本机曹操传系列棋子分配', () => {
     const battlefield = Object.values(game.battles).flatMap(b => [...b.units, ...Object.values(b.groups).flat()]);
     expect(officers).toHaveLength(129);
     expect(battlefield).toHaveLength(1500);
-    const installed = Boolean(caocaoActors({ name: '短兵', cls: 0 }, true));
+    expect(allCaocaoActors()).toHaveLength(87 * 4);
     for (const unit of [...officers, ...battlefield, ...Array.from({ length: 19 }, (_, cls) => ({ key: 'fallback', name: 'fallback', cls }))]) {
       expect(caocaoProfile(unit, () => true, true)).toBeDefined();
-      if (installed) expect(caocaoActors(unit, true)).toHaveLength(4); // 本机包完好时不准悄悄回退。
+      for (const side of [0, 1, 2] as const) expect(caocaoActors(unit, true, side)).toHaveLength(4);
     }
   });
   it('同兵种的我军红、友军绿、敌军蓝；专属人设不变色', () => {
     const common = { key: 'foreman', name: '步兵', cls: 0 };
     const named = { key: 'guan_yu', name: '關羽', cls: 6 };
-    if (!caocaoActors(common, true, 0)?.[0].sheet.endsWith('--red')) return; // 公共工程可没有新版私有图
     for (const [side, color] of ['red', 'green', 'blue'].entries()) {
       const unitSide = side as 0 | 1 | 2;
       const actors = caocaoActors(common, true, unitSide);

@@ -1,4 +1,4 @@
-"""The generated private variants may be absent from a clean checkout."""
+"""Verify the published atlas bundle without any local import or original image files."""
 from pathlib import Path
 from unittest import TestCase
 
@@ -18,17 +18,20 @@ class UniformPalettes(TestCase):
             self.assertEqual(out[1:], pixels[1:])
             self.assertEqual(out[0][dominant], max(out[0][:3]))
 
-    def test_local_variants_match_base_alpha_and_keep_color_in_every_frame(self):
-        root = Path(__file__).resolve().parents[1] / 'src' / 'local-caocao'
-        if not (root / 'sword--red.png').exists():
-            self.skipTest('No generated private uniform atlas')
+    def test_committed_uniforms_match_alpha_and_keep_color_in_every_frame(self):
+        root = Path(__file__).resolve().parents[1] / 'src' / 'battle-atlases'
+        self.assertEqual(len(tuple(root.glob('*.png'))), 87)
+        self.assertEqual(len(tuple(root.glob('*--*.png'))), 51)
         for name in UNIFORM_INPUT:
-            with Image.open(root / (name + '.png')) as pic:
+            with Image.open(root / (name + '--red.png')) as pic:
                 base = pic.convert('RGBA')
             for side in UNIFORM_OUTPUT:
                 with self.subTest(profile=name, side=side), Image.open(root / f'{name}--{side}.png') as pic:
                     self.assertEqual(pic.size, (8 * 96, 4 * 96))
+                    self.assertEqual(pic.mode, 'RGBA')
                     self.assertIsNone(ImageChops.difference(base.getchannel('A'), pic.getchannel('A')).getbbox())
+                    if side == 'red':
+                        continue
                     changed = ImageChops.difference(base.convert('RGB'), pic.convert('RGB')).convert('L')
                     for i in range(32):
                         x, y = i % 8 * 96, i // 8 * 96

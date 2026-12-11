@@ -1,7 +1,7 @@
 import * as Phaser from 'phaser';
 import { facesLeft } from './facing';
 import { gridOfficer, shotOf, shotPose } from './grid-officers';
-import { allLocalCaocaoActors, caocaoActors, caocaoFacing, type SpriteFacing } from './caocao-sprites';
+import { allCaocaoActors, caocaoActors, caocaoFacing, type SpriteFacing } from './caocao-sprites';
 import { TOKEN_COLUMNS, tokenColumn } from './token-art';
 import { playSfx } from './audio';
 import { sfxOf } from './sfx-map';
@@ -340,7 +340,7 @@ export class BattleScene extends Phaser.Scene {
     const mapPath = art?.map ?? lv?.map;
     const tokPath = art?.tokens ?? lv?.tokens;
     // 连同升职、变兵种和援军可能用到的人设一起备好。模式切换本身不等待新下载。
-    const actors = [...new Set([...b.units.flatMap((u) => [this.actorOf(u), gridOfficer(u)]), ...allLocalCaocaoActors()])].filter((ac): ac is Actor => !!ac && !this.ready.has(ac));
+    const actors = [...new Set([...b.units.flatMap((u) => [this.actorOf(u), gridOfficer(u)]), ...allCaocaoActors()])].filter((ac): ac is Actor => !!ac && !this.ready.has(ac));
     const bg = this.manifest.cutin?.background;
     let loading = false;
     const queued = new Set<string>();
