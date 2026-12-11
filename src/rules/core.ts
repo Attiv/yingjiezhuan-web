@@ -1,4 +1,5 @@
 import T from '../data/tables.json';
+import { hasSkill, PASSIVE_BALANCE, pathfinderTerrain } from './skills';
 import type { Battle, Unit } from './types';
 
 export const TB = T;
@@ -51,11 +52,18 @@ export function maxMp(u: Unit): number {
   return (q > 256 ? 255 : q) & 0xff;
 }
 
-export const moveBudget = (u: Unit) => (TB.move[u.cls] + bestItem(u, 4)) & 0xff;
+export const moveBudget = (u: Unit, b?: Battle) =>
+  ((TB.move[u.cls] + bestItem(u, 4)) & 0xff) + (b && hasSkill(b.combatMode, u, 'march') ? PASSIVE_BALANCE.bonusMove : 0);
 
 /** 进入某地形的移动消耗，255 = 不能进入。 */
 export const moveCost = (cls: number, terrain: number) =>
   terrain < TB.terrainDef.length ? TB.moveCost[TB.moveType[cls]][terrain] : 255;
+
+/** 踏险只解锁本来进不了的树林/山地；不让单位越过河、火或剧情墙。 */
+export function moveCostFor(b: Battle, u: Unit, terrain: number): number {
+  const cost = moveCost(u.cls, terrain);
+  return cost === 255 && pathfinderTerrain(terrain) && hasSkill(b.combatMode, u, 'pathfinder') ? terrain === 1 ? 2 : 3 : cost;
+}
 
 export const terrainDef = (terrain: number) => (terrain < TB.terrainDef.length ? TB.terrainDef[terrain] : 255);
 

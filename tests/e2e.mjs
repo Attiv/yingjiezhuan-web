@@ -628,7 +628,7 @@ await step('战斗特写人数：按交手前兵力每600一档、最多5人，�
   await verifyCombatAnimation(page);
 });
 
-await step('战斗规则模式：真实点击攻击验证必定反击、射程、存读档兼容和独立偏好', async () => {
+await step('战斗规则模式：真实点击攻击验证必定反击、射程和存读档兼容', async () => {
   await verifyCombatMode(page);
 });
 
@@ -674,8 +674,8 @@ await step('手机触屏：横屏布局、单指拖镜头、小地图定位、�
   assert.equal(await mode(), 'idle', '触屏取消可退回待选');
   await page.click('#touch-system');
   assert.equal(await page.getAttribute('#touch-system', 'aria-expanded'), 'true');
-  const sysRects = await page.$$eval('#sys button', (els) => els.map((el) => el.getBoundingClientRect().toJSON()));
-  assert.ok(sysRects.every((r) => r.height >= 44 && r.width >= 44), '系统指令触控尺寸至少44px');
+  const sysRects = await page.locator('#sys button:visible').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON()));
+  assert.ok(sysRects.length > 0 && sysRects.every((r) => r.height >= 44 && r.width >= 44), '可见的系统指令触控尺寸至少44px');
   await page.click('#touch-cancel');
   assert.equal(await page.getAttribute('#touch-system', 'aria-expanded'), 'false');
   const mobileShot = async (name, width, height) => {
@@ -1287,7 +1287,9 @@ await step('策略：等级够时列出可用的回复策略，群体大援助�
   const list = await page.textContent('#menu');
   assert.match(list, /大援助/);
   assert.match(list, /大補給/);
-  assert.doesNotMatch(list, /焦熱/, '射程内没有敌人时，攻击策略不该占菜单');
+  const enabledStrategies = await page.$$eval('#menu button:not(:disabled)', buttons => buttons.map(button => button.textContent ?? ''));
+  assert.ok(!enabledStrategies.some(label => /焦熱/.test(label)), '射程内没有敌人时，攻击策略不该可选');
+  assert.equal(await page.locator('#menu button').filter({hasText:/^焦熱\s/}).isDisabled(), true, '已学但无目标的攻击策略应置灰且不可点击');
   await shot('24-strategy-menu');
   const before = await unit('關羽');
   await menu('大援助');

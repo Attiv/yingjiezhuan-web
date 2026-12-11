@@ -17,7 +17,7 @@
   --dim: #9a9a8a;
 }
 * { box-sizing: border-box; }
-html, body { height: 100%; margin: 0; background: #05070f; overflow: hidden; }
+html, body { height: 100%; margin: 0; background: var(--navy) url('/assets/ui/blue.png') repeat; overflow: hidden; }
 body { font: 12px/16px 'Pixel', monospace; color: var(--white); }
 button { font: inherit; color: inherit; }
 img { image-rendering: pixelated; }
@@ -27,16 +27,19 @@ img { image-rendering: pixelated; }
   :is(input, textarea, [contenteditable]) { -webkit-touch-callout: default; -webkit-user-select: text; user-select: text; }
 }
 
-#stage { position: absolute; width: 640px; height: 480px; transform-origin: 0 0; background: var(--navy); user-select: none; }
+#stage { --stage-width: 640px; --stage-height: 480px; --map-width: 416px; --map-height: 384px;
+  position: absolute; width: var(--stage-width); height: var(--stage-height); transform-origin: 0 0;
+  background: var(--navy) url('/assets/ui/blue.png') repeat; user-select: none; }
 /* 从原版战斗画面框裁出来的金龙纹，盖在整屏四周 */
 #stage::after {
   content: ''; position: absolute; inset: 0; z-index: 40; pointer-events: none;
   border: 8px solid transparent; border-image: url('/assets/ui/gold.png') 16 repeat;
 }
-#map { position: absolute; left: 0; top: 0; width: 416px; height: 384px; }
+#map { position: absolute; left: 0; top: 0; width: var(--map-width); height: var(--map-height);
+  background: var(--navy) url('/assets/ui/blue.png') repeat; overflow: hidden; }
 #map canvas { display: block; image-rendering: pixelated; touch-action: none; cursor: grab; }
 #map canvas.dragging { cursor: grabbing; }
-#minimap-box { position: absolute; left: 280px; top: 384px; width: 136px; height: 96px; padding: 7px 6px 4px; z-index: 1;
+#minimap-box { position: absolute; left: calc(var(--map-width) - 136px); top: var(--map-height); width: 136px; height: 96px; padding: 7px 6px 4px; z-index: 1;
   background: var(--navy) url('/assets/ui/blue.png') repeat; border-left: 1px solid var(--blue-hi); text-align: center; }
 #minimap-box .map-label { color: var(--gold); line-height: 14px; margin-bottom: 3px; }
 #minimap { display: block; margin: 0 auto; image-rendering: pixelated; touch-action: none; cursor: crosshair; }
@@ -53,8 +56,8 @@ button { touch-action: manipulation; }
   border: 6px solid transparent;
   border-image: url('/assets/ui/gold.png') 16 repeat;
 }
-#side { position: absolute; left: 416px; top: 0; width: 224px; height: 480px; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
-#log { position: absolute; left: 0; top: 384px; width: 416px; height: 96px; padding: 5px 146px 5px 10px; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; }
+#side { position: absolute; left: var(--map-width); top: 0; width: calc(var(--stage-width) - var(--map-width)); height: var(--stage-height); padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+#log { position: absolute; left: 0; top: var(--map-height); width: var(--map-width); height: 96px; padding: 5px 146px 5px 10px; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; }
 #log p { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--dim); }
 #log p:last-child { color: var(--white); }
 #save-notice { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); z-index: 60;
@@ -100,14 +103,14 @@ button { touch-action: manipulation; }
 #menu[hidden], #talk[hidden], #screen[hidden], #clash[hidden], #duel[hidden] { display: none; }
 #menu.list { width: 132px; max-height: 392px; overflow-y: auto; }
 
-#talk { position: absolute; left: 24px; top: 268px; width: 368px; min-height: 100px; padding: 8px; display: flex; gap: 10px; z-index: 6; cursor: pointer; }
+#talk { position: absolute; left: calc((var(--map-width) - 368px) / 2); top: calc(var(--map-height) - 116px); width: 368px; min-height: 100px; padding: 8px; display: flex; gap: 10px; z-index: 6; cursor: pointer; }
 #talk h3 { margin: 0 0 4px; font-weight: normal; color: var(--gold); }
 #talk p { margin: 0; }
 #talk .ask { display: flex; gap: 6px; margin-top: 8px; }
 #talk .ask .btn { width: auto; }
 
 /* 战场中央的短横幅：增援 / 伏兵这类一瞬间的提示 */
-#banner { position: absolute; left: 0; width: 416px; top: 176px; padding: 10px 0; text-align: center; z-index: 7;
+#banner { position: absolute; left: 0; width: var(--map-width); top: calc(var(--map-height) / 2 - 16px); padding: 10px 0; text-align: center; z-index: 7;
   font-size: 24px; line-height: 30px; letter-spacing: 6px; color: var(--gold);
   background: linear-gradient(90deg, rgba(12, 20, 48, 0), rgba(12, 20, 48, 0.94) 18%, rgba(12, 20, 48, 0.94) 82%, rgba(12, 20, 48, 0));
   border-top: 2px solid rgba(255, 207, 85, 0.9); border-bottom: 2px solid rgba(255, 207, 85, 0.9);
@@ -121,7 +124,7 @@ button { touch-action: manipulation; }
 }
 
 /* 对阵条：位于居中的交战特写上方，左攻右守 */
-#clash { position: absolute; left: 8px; top: 32px; width: 400px; padding: 6px 8px; display: flex; align-items: center; gap: 8px; z-index: 6; }
+#clash { position: absolute; left: calc((var(--map-width) - 400px) / 2); top: 32px; width: 400px; padding: 6px 8px; display: flex; align-items: center; gap: 8px; z-index: 6; }
 #clash .l, #clash .r { flex: 1; display: flex; gap: 8px; align-items: center; min-width: 0; }
 #clash .r { flex-direction: row-reverse; text-align: right; }
 #clash .face { width: 48px; height: 60px; }
@@ -139,9 +142,9 @@ button { touch-action: manipulation; }
 
 
 /* 攻击时盖在战场上的原版战斗特写：天空/地面条带 + 双方 64×64 兵种大图 */
-#duel { position: absolute; left: 0; top: 112px; width: 416px; height: 160px; z-index: 4; overflow: hidden;
+#duel { position: absolute; left: 0; top: calc(var(--map-height) / 2 - 80px); width: var(--map-width); height: 160px; z-index: 4; overflow: hidden;
   background: #000; border-top: 2px solid var(--gold); border-bottom: 2px solid var(--gold); pointer-events: none; }
-#duel .scene { position: absolute; inset: 0; width: 416px; height: 160px; }
+#duel .scene { position: absolute; inset: 0; width: 100%; height: 160px; }
 #duel .fighter { position: absolute; bottom: 2px; width: 128px; height: 128px; object-fit: contain; }
 #duel .l { left: 34px; }
 #duel .r { right: 34px; transform: scaleX(-1); }
@@ -152,13 +155,15 @@ button { touch-action: manipulation; }
 #screen.scroll .card { background: rgba(12, 20, 48, 0.94); }
 #screen.veil { background: rgba(5, 7, 15, 0.86); }
 /* 剧情：整屏背景（原版事件插画）盖住战场，对话框挪到舞台下方正中 */
-#screen.story { background: var(--navy) center / cover no-repeat; display: grid; place-items: center; }
+#screen.story { background: var(--navy) url('/assets/ui/blue.png') center repeat; display: grid; place-items: center; }
 #screen.story .pic { width: 448px; height: 288px; object-fit: contain; image-rendering: pixelated; border: 3px solid var(--gold); background: #000; }
 /* 战场里插播的一幕：不盖住战场，只把对话框浮在上面（原版也是压在战场上说话） */
 #screen.over-battle { background: transparent; }
 /* 剧情场景：原版的等距地图铺满舞台（512×320 的 1.25 倍），人站在格子上，点一下说话 */
 #screen .scene { position: absolute; inset: 0; overflow: hidden; }
 #screen .story-world { position: absolute; left: 0; top: 0; }
+#screen .scene:not(.field) .story-world { left: max(0px, calc((var(--stage-width) - 640px) / 2));
+  top: max(0px, calc((var(--stage-height) - 480px) / 2)); }
 #screen .room-controls { position: absolute; left: 12px; right: 12px; bottom: 12px; display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 #screen .room-controls span { margin-right: auto; padding: 4px 8px; background: rgba(12, 20, 48, 0.85); color: var(--gold); white-space: nowrap; }
 #screen .room-controls .btn { flex: 0 0 auto; width: auto; }
@@ -194,7 +199,7 @@ button { touch-action: manipulation; }
     linear-gradient(rgba(5, 7, 15, 0.22), rgba(5, 7, 15, 0.22));
 }
 #screen .chapter { position: absolute; inset: 0; animation: chapter-in 600ms ease-out both; }
-#screen .chapter-band { position: absolute; left: 0; right: 0; top: 168px; padding: 16px 0 18px; text-align: center;
+#screen .chapter-band { position: absolute; left: 0; right: 0; top: calc(50% - 72px); padding: 16px 0 18px; text-align: center;
   background: rgba(12, 20, 48, 0.88); border-top: 2px solid var(--gold); border-bottom: 2px solid var(--gold); }
 #screen .chapter-band b { display: block; font-size: 26px; line-height: 32px; font-weight: normal; color: var(--gold); letter-spacing: 8px; text-indent: 8px; }
 #screen .chapter-band span { display: block; margin-top: 8px; font-size: 16px; line-height: 22px; color: var(--white); letter-spacing: 3px; text-indent: 3px; }
@@ -203,12 +208,14 @@ button { touch-action: manipulation; }
 @keyframes chapter-pan { from { background-position: 14% 84%; } to { background-position: 86% 16%; } }
 @keyframes chapter-pan-rev { from { background-position: 86% 16%; } to { background-position: 14% 84%; } }
 @keyframes chapter-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
-#stage.story #talk { z-index: 11; left: 136px; top: 356px; }
+#stage.story #talk { z-index: 11; left: calc((var(--stage-width) - 368px) / 2); top: calc(50% + 116px); }
 
 /* 单挑：整屏两骑对冲，底部地形，上方对阵名 */
-#duelplay { position: absolute; inset: 0; z-index: 12; background: #05070f; overflow: hidden; }
+#duelplay { position: absolute; inset: 0; z-index: 12; background: var(--navy) url('/assets/ui/blue.png') repeat; overflow: hidden; }
+#duelplay .duel-arena { position: absolute; inset: 0 auto auto 50%; width: 640px; height: 480px; transform: translate(-50%, max(0px, calc((var(--stage-height) - 480px) / 2))); }
 #duelplay[hidden] { display: none; }
-#duelplay .terrain { position: absolute; left: 0; top: 190px; width: 640px; height: 208px; background-size: 640px 208px; image-rendering: pixelated; }
+#duelplay .terrain { position: absolute; left: 0; top: calc(50% - 50px); width: 100%; height: 208px;
+  background-size: 640px 208px; background-repeat: repeat-x; background-position: center; image-rendering: pixelated; }
 #duelplay canvas { position: absolute; top: 110px; width: 240px; height: 240px; image-rendering: pixelated; }
 #duelplay .left { left: 30px; }
 #duelplay .right { right: 30px; transform: scaleX(-1); }
@@ -344,6 +351,10 @@ body.touch .mode-head .btn { min-height: 44px; }
 #more .webdav-field { display: grid; gap: 4px; margin: 10px 0; color: var(--gold); }
 #more input { width: 100%; min-height: 44px; padding: 6px 8px; color: var(--white); background: var(--ink); border: 1px solid var(--blue-hi); font: inherit; }
 #more .webdav-path { overflow-wrap: anywhere; font-size: 12px; }
+#more .webdav-remember[hidden], #more #webdav-forget[hidden] { display: none; }
+#more .webdav-remember:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+#more .webdav-remember label { display: flex; align-items: center; min-height: 44px; gap: 8px; }
+#more .webdav-remember input { width: 18px; min-height: 18px; margin: 0; accent-color: var(--gold); }
 #more .webdav-actions { flex-wrap: wrap; }
 #more .webdav-actions .btn { flex: 1 1 160px; min-height: 44px; text-align: center; }
 #more-status { min-height: 24px; margin: 8px 0 0; color: var(--gold); }
@@ -474,34 +485,33 @@ body.touch #rotate-hint.orientation-error { position: fixed; display: block; lef
   top: max(4px, env(safe-area-inset-top)); text-align: center; font: 14px/24px 'Pixel', monospace; color: var(--gold); }
 body.touch #stage { font-size: calc(16px / var(--stage-scale)); line-height: 1.35; }
 body.touch #stage .btn { min-height: var(--touch-size); min-width: var(--touch-size); font-size: var(--touch-font); line-height: 1.2; }
-body.touch #stage #minimap-box { left: 264px; width: 152px; }
+body.touch #stage #minimap-box { left: calc(var(--map-width) - 152px); width: 152px; }
 body.touch #stage #log { padding-right: 162px; }
-body.touch.compact-battle #stage { width: var(--stage-width); height: 384px; }
-body.touch.compact-battle #stage #map { width: var(--map-width); height: 384px; }
-body.touch.compact-battle #stage #side { left: var(--map-width); width: 252px; height: 384px; padding-bottom: 102px; }
-body.touch.compact-battle #stage #minimap-box { left: var(--map-width); top: 282px; width: 252px; border-left: 0; border-top: 1px solid var(--blue); }
+body.touch.compact-battle #stage { width: var(--stage-width); height: var(--stage-height); }
+body.touch.compact-battle #stage #map { width: var(--map-width); height: var(--map-height); }
+body.touch.compact-battle #stage #side { left: var(--map-width); width: 252px; height: var(--stage-height); padding-bottom: 102px; }
+body.touch.compact-battle #stage #minimap-box { left: var(--map-width); top: calc(var(--stage-height) - 102px); width: 252px; border-left: 0; border-top: 1px solid var(--blue); }
 body.touch.compact-battle #stage #log { display: none; left: 8px; top: auto; bottom: 8px; width: calc(var(--map-width) - 16px); padding: 8px; z-index: 4; }
 body.touch.compact-battle.log-open #stage #log { display: flex; }
-body.touch.portrait-battle #stage { width: 640px; }
-body.touch.portrait-battle #stage #map { left: 0; top: 0; width: 640px; height: var(--map-height); }
-body.touch.portrait-battle #stage #side { left: 0; top: var(--map-height); width: 640px; height: calc(var(--stage-height) - var(--map-height)); padding: 12px 16px; gap: 8px; }
-body.touch.portrait-battle #stage #unit { font-size: calc(15px / var(--stage-scale)); }
-body.touch.portrait-battle #stage #unit .face { width: 84px; height: 105px; }
-body.touch.portrait-battle #stage #unit dl { grid-template-columns: 4em 1fr; row-gap: 8px; }
-body.touch.portrait-battle #stage #unit .stats { gap: 8px; }
-body.touch.portrait-battle #stage #turn { font-size: calc(14px / var(--stage-scale)); }
-body.touch.portrait-battle #stage #tile { font-size: calc(14px / var(--stage-scale)); }
-body.touch.portrait-battle #stage #minimap-box { left: 448px; top: 12px; width: 180px; height: 112px; padding: 6px; z-index: 2; }
-body.touch.portrait-battle #stage #minimap-box .map-label { font-size: calc(12px / var(--stage-scale)); }
-body.touch.portrait-battle #stage #log { display: none; left: 8px; top: auto; bottom: calc(var(--stage-height) - var(--map-height) + 8px); width: 624px; height: 120px; padding: 8px; z-index: 4; }
+body.portrait-battle #stage { width: var(--stage-width); }
+body.portrait-battle #stage #map { left: 0; top: 0; width: var(--map-width); height: var(--map-height); }
+body.portrait-battle #stage #side { left: 0; top: var(--map-height); width: var(--stage-width); height: calc(var(--stage-height) - var(--map-height)); padding: 12px 16px; gap: 8px; }
+body.portrait-battle #stage #unit { font-size: calc(15px / var(--stage-scale)); }
+body.portrait-battle #stage #unit .face { width: 84px; height: 105px; }
+body.portrait-battle #stage #unit dl { grid-template-columns: 4em 1fr; row-gap: 8px; }
+body.portrait-battle #stage #unit .stats { gap: 8px; }
+body.portrait-battle #stage #turn { font-size: calc(14px / var(--stage-scale)); }
+body.portrait-battle #stage #tile { font-size: calc(14px / var(--stage-scale)); }
+body.portrait-battle #stage #minimap-box { left: calc(var(--map-width) - 192px); top: 12px; width: 180px; height: 112px; padding: 6px; z-index: 2; }
+body.portrait-battle #stage #minimap-box .map-label { font-size: calc(12px / var(--stage-scale)); }
+body.portrait-battle #stage #log { display: none; left: 8px; top: auto; bottom: calc(var(--stage-height) - var(--map-height) + 8px); width: calc(var(--map-width) - 16px); height: 120px; padding: 8px; z-index: 4; }
 body.touch.portrait-battle.log-open #stage #log { display: flex; }
-body.touch.portrait-battle #stage #menu { max-height: calc(var(--map-height) - 32px); }
-body.touch.portrait-battle #stage #menu.list { max-height: calc(var(--map-height) - 32px); }
-body.touch.portrait-battle #stage #talk { left: 16px; top: calc(var(--map-height) - 180px); width: 608px; max-height: 168px; }
-body.touch.portrait-battle #stage #banner { width: 640px; top: calc(var(--map-height) / 2 - 32px); }
-body.touch.portrait-battle #stage #clash { left: 8px; top: calc(var(--map-height) / 2 - 64px); width: 624px; }
-body.touch.portrait-battle #stage #duel { top: calc(var(--map-height) / 2 - 80px); width: 640px; }
-body.touch.portrait-battle #stage #duel .scene { transform: scaleX(1.54); transform-origin: left center; }
+body.portrait-battle #stage #menu { max-height: calc(var(--map-height) - 32px); }
+body.portrait-battle #stage #menu.list { max-height: calc(var(--map-height) - 32px); }
+body.portrait-battle #stage #talk { left: 16px; top: calc(var(--map-height) - 180px); width: calc(var(--map-width) - 32px); max-height: 168px; }
+body.portrait-battle #stage #banner { width: var(--map-width); top: calc(var(--map-height) / 2 - 32px); }
+body.portrait-battle #stage #clash { left: 8px; top: calc(var(--map-height) / 2 - 64px); width: calc(var(--map-width) - 16px); }
+body.portrait-battle #stage #duel { top: calc(var(--map-height) / 2 - 80px); width: var(--map-width); }
 body.touch.portrait #stage .chapter-band { top: calc(50% - 40px); }
 body.touch.portrait #stage .card { max-height: calc(var(--stage-height) - 64px); max-width: calc(100% - 24px); }
 body.touch.portrait #stage .card.camp { width: 604px; }
@@ -516,3 +526,130 @@ body.touch.portrait #stage .room-controls .btn { min-width: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* Skills ledger: stays outside the DOS scale so the mobile shop is easy to tap and read. */
+.camp-skillbooks { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 7px 0 8px; }
+.camp-skillbooks .btn { width: auto; padding: 4px 10px; white-space: nowrap; color: var(--gold); }
+.camp-skillbooks .btn:hover, .camp-skillbooks .btn:focus-visible { color: var(--ink); }
+.camp-skillbooks span { color: var(--blue-hi); }
+#skill-books { width: min(700px, calc(100vw - 28px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+  max-height: calc(100dvh - 28px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  padding: 16px; margin: auto; color: var(--white); color-scheme: dark;
+  font: 14px/1.4 system-ui, sans-serif; overflow: auto; overscroll-behavior: contain; }
+#skill-books::backdrop { background: #050810da; }
+.skill-books-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; }
+.skill-books-head span { color: var(--blue-hi); letter-spacing: .08em; }
+.skill-books-head h2 { color: var(--gold); font: 24px/1.2 Pixel, monospace; margin: 3px 0 0; }
+.skill-books-head .btn, .skill-book-foot .btn { width: auto; text-align: center; white-space: nowrap; }
+#skill-books .btn, #skill-books select { min-height: 36px; }
+.skill-books-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.skill-books-tabs .btn { text-align: center; }
+.skill-books-tabs .btn[aria-pressed=true] { background: var(--gold); border-color: var(--gold); color: var(--ink); }
+.skill-books-summary { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px;
+  flex-wrap: wrap; margin: 9px 0; min-height: 32px; }
+#skill-books .skill-books-summary p { font-size: 13px; margin: 0; color: #b5c8e7; }
+.skill-books-summary strong { color: var(--gold); font-weight: 600; white-space: nowrap; }
+.skill-books-summary select { max-width: min(44vw, 300px); padding: 4px; font: inherit; background: var(--navy); color: var(--white); }
+.skill-books-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px;
+  max-height: min(54dvh, 500px); padding: 2px; overflow: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
+.skill-book { display: grid; gap: 4px; padding: 9px 10px; background: #121f45; border: 1px solid #3b5697; min-width: 0; }
+.skill-book:focus-visible { outline: 1px solid var(--gold); }
+.skill-book-title { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; }
+.skill-book h3 { font: 16px/1.3 Pixel, monospace; color: var(--gold); margin: 0; }
+.skill-tag { font-size: 12px; color: #dbeaff; background: #234078; padding: 1px 6px; flex-shrink: 0; }
+#skill-books .skill-book p { color: #dfebff; margin: 0 0 3px; font-size: 13px; }
+.skill-book-foot { display: flex; align-items: end; justify-content: space-between; gap: 6px; }
+.skill-book-foot small { color: #b3c6e3; display: block; }
+.skill-empty { grid-column: 1/-1; padding: 10px; color: #dfebff; }
+#skill-books .skill-books-status { margin: 8px 0 0; min-height: 1.4em; color: #ffd780; }
+.unit-skills { margin-top: 7px; color: var(--blue-hi); }
+.unit-skills summary { cursor: pointer; }
+.unit-skills ul { margin: 3px 0; padding: 0; list-style: none; }
+.unit-skills li + li { margin-top: 4px; }
+.unit-skills span { display: block; color: var(--white); }
+.result-skillbooks { padding: 4px 6px; color: var(--gold); background: #21386e; }
+.result-skillbooks b { margin-right: 8px; }
+@media (pointer: coarse) {
+  #skill-books .btn, #skill-books select { min-height: 44px; }
+}
+@media (max-width: 520px) {
+  #skill-books { padding: 10px; }
+  .skill-books-list { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-height: 460px) {
+  .skill-books-list { max-height: 42dvh; }
+}
+
+/* Passive compendium and current-unit information (same source descriptions as the shop). */
+.skill-books-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.skill-books-tabs .btn { min-width: 0; white-space: nowrap; padding-inline: 4px; }
+.skill-book-tags { display: flex; gap: 3px; flex-wrap: wrap; justify-content: end; }
+.skill-scope { background: #563b21; color: #ffdf9a; }
+.camp .unit-skills { padding: 4px 7px; background: #142754; margin: 5px 0 0; }
+
+/* Existing modifier: one optional section, no extra panel or new shortcut. */
+#sys .skill-guide-toggle[hidden] { display: none; }
+.tr-skills { margin-top: 8px; border: 1px solid var(--blue); }
+.tr-skills summary { padding: 6px 8px; color: var(--gold); cursor: pointer; background: #142759; }
+.tr-skills-body { padding: 6px 8px; }
+.tr-skills-body > #tr-skill-id { margin-left: 5px; }
+.tr-skill-desc, .tr-skill-note { margin: 5px 0; color: #d7e5ff; }
+.tr-skill-desc strong, .tr-skill-feedback { color: var(--gold); }
+.tr-skill-feedback:empty { display: none; }
+.tr-skill-line { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 5px; }
+.tr-skill-line .btn { width: auto; white-space: nowrap; }
+.tr-skill-line input { width: 60px; }
+.tr-skill-line select { max-width: 75%; }
+@media (pointer: coarse) {
+  .tr-skills-body select, .tr-skills-body input { min-height: var(--touch-size); }
+}
+
+/* Battlefield inspector: put active hit targets immediately below the officer name. */
+#unit .unit-skill-actions { margin: 7px 0 0; }
+#unit .unit-skill-actions h3 { margin: 0 0 3px; color: var(--blue-hi); font: inherit; }
+#unit .unit-skill-items { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 87px), 1fr)); gap: 4px; }
+#unit .unit-skill-button { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  min-width: 0; gap: 1px 3px; padding: 2px 5px; text-align: left; background: #142b66; border-color: #4667a7; }
+#unit .unit-skill-button b { font-weight: normal; white-space: nowrap; }
+#unit .unit-skill-button small { grid-column: 1; font-size: .81em; line-height: 1.15; color: #c8e5ff; }
+#unit .unit-skill-button small.innate { color: #ffdb84; }
+#unit .unit-skill-button i { grid-area: 1/2/3/3; color: var(--blue-hi); font: normal 1em/1 system-ui, sans-serif; }
+#unit .unit-skill-button:hover, #unit .unit-skill-button:focus-visible { border-color: var(--gold); background: #263d73; color: var(--white); }
+#unit .unit-skill-button:focus-visible { outline: 1px solid var(--gold); outline-offset: -2px; }
+#unit .unit-skill-empty { color: var(--dim); margin: 6px 0 0; }
+body.touch #unit .unit-skill-items { grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(85px / var(--stage-scale))), 1fr)); }
+#unit-skill { width: min(420px, calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+  max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow: auto; margin: auto; padding: 14px; color: var(--white); color-scheme: dark; font: 16px/1.65 system-ui, sans-serif; }
+#unit-skill::backdrop { background: #050810a8; }
+.unit-skill-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+#unit-skill-owner { margin: 0; color: var(--blue-hi); font-size: 12px; }
+#unit-skill-name { color: var(--gold); font: 23px/1.35 Pixel, monospace; margin: 2px 0 0; }
+.unit-skill-head .btn { width: auto; min-height: 36px; white-space: nowrap; }
+.unit-skill-labels { display: flex; flex-wrap: wrap; gap: 4px; margin: 10px 0 8px; }
+.unit-skill-labels .skill-inactive { color: #fff4cd; background: #544759; }
+#unit-skill-description { margin: 0; }
+@media (pointer: coarse) { .unit-skill-head .btn { min-height: 44px; } }
+/* Short landscape sidebars reserve enough above the fold for the first 44px skill target. */
+body.touch.compact-battle #stage #unit:has(.unit-skill-actions) .face { width: 45px; height: 56px; }
+body.touch.compact-battle #stage #unit:has(.unit-skill-actions) .head { gap: 6px; }
+body.touch.compact-battle #stage #unit .unit-skill-actions { margin-top: 4px; }
+body.touch.compact-battle #stage #unit .unit-skill-actions h3 { font-size: calc(12px / var(--stage-scale)); line-height: 1.2; }
+
+/* Keep skills in sight while inspecting items, equipment and strategies in the same scroll panel. */
+#unit .unit-skill-actions { position: sticky; top: 0; z-index: 1; margin-bottom: 2px; padding: 3px 0;
+  background: var(--navy) url('/assets/ui/blue.png') repeat; }
+#unit .unit-skill-actions.no-passives { border-bottom: 1px solid var(--blue); }
+#unit .unit-skill-empty { margin: 2px 0 0; }
+#more.more-live-battle::backdrop { background: rgba(5, 7, 15, .58); }
+#more .more-display { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 5px 10px; align-items: center;
+  padding: 9px; margin-bottom: 12px; border: 1px solid var(--blue); }
+#more .more-display h3, #more .more-display p { grid-column: 1 / -1; margin: 0; }
+#more .more-display h3, #more .more-storage-title { color: var(--gold); font-weight: normal; font-size: 16px; }
+#more .more-storage-title { margin: 8px 0 3px; }
+#more .more-display select { min-width: 0; min-height: 44px; background: var(--navy); border: 1px solid var(--blue-hi);
+  color: var(--white); font: inherit; }
+#more .more-display p { color: var(--blue-hi); font-size: 12px; }
+#unit .unit-skill-actions h3 { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; column-gap: 3px; }
+#unit .unit-block { color: var(--gold); white-space: nowrap; }
+body.touch.compact-battle #stage #unit .unit-skill-actions { margin-top: 2px; padding: 0; }

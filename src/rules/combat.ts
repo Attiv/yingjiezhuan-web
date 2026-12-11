@@ -1,8 +1,9 @@
-import { TB, atk, attackTargets, bySlot, def, foes, friendly, idiv, inside, isRain, knownStrategies, maxHp, rand, rangeCells, terrainAt, terrainDef, unitAt } from './core';
+import { TB, atk, attackTargets, bySlot, def, foes, friendly, idiv, inside, isRain, knownStrategies, maxHp, maxMp, rand, rangeCells, terrainAt, terrainDef, unitAt } from './core';
 import type { ItemSpec } from '../data/items';
 import { strategySpec } from '../data/strategies';
 import { facesLeft } from '../facing';
 import type { Battle, Ev, Unit } from './types';
+import { hasSkill, PASSIVE_BALANCE as SKILL, rollBlock, rollCritical, rollSkillBook, type SkillId } from './skills';
 
 /** 兵种相克：兵种 ID÷3 的前三组（步兵 0、弓兵 1、骑兵 2）循环相克，0 克 1、1 克 2、2 克 0。 */
 function adjustedDef(a: Unit, d: Unit): number {
@@ -14,14 +15,18 @@ function adjustedDef(a: Unit, d: Unit): number {
   return v;
 }
 
-/** 物理伤害的确定部分：没有命中判定、没有暴击。counter = 反击（伤害减半）。 */
-export function physical(b: Battle, a: Unit, d: Unit, counter = false) {
+/** 原版物理公式，先不截在守方当前兵力；技能修正需要真实基础伤害。 */
+function rawPhysical(b: Battle, a: Unit, d: Unit, counter: boolean): number {
   let dmg = Math.max(0, atk(a) - idiv(adjustedDef(a, d), 2));
   dmg = idiv(dmg * (100 - terrainDef(terrainAt(b, d.x, d.y))), 100);
-  if (counter) dmg = idiv(dmg, 2);
-  dmg = Math.min(d.hp, Math.max(1, dmg));
-  const morale = dmg === d.hp ? 0 : Math.min(d.morale, Math.max(1, idiv(idiv(dmg, d.level + 5), 3)));
-  return { dmg, morale };
+  return counter ? idiv(dmg, 2) : dmg;
+}
+const hitMorale = (d: Unit, dmg: number) => dmg === d.hp ? 0 : Math.min(d.morale, Math.max(1, idiv(idiv(dmg, d.level + 5), 3)));
+
+/** 物理伤害的确定部分：没有命中判定、没有暴击。counter = 反击（伤害减半）。 */
+export function physical(b: Battle, a: Unit, d: Unit, counter = false) {
+  const dmg = Math.min(d.hp, Math.max(1, rawPhysical(b, a, d, counter)));
+  return { dmg, morale: hitMorale(d, dmg) };
 }
 
 /**
@@ -65,12 +70,13 @@ export function addExp(u: Unit, gain: number, evs: Ev[]): void {
 }
 
 /** 撤退判定：兵力为 0，或混乱且士气为 0。 */
-function retire(b: Battle, u: Unit, evs: Ev[]): void {
+function retire(b: Battle, u: Unit, evs: Ev[], victor?: Unit): void {
   if (!u.on || !(u.hp === 0 || (u.confused && u.morale === 0))) return;
   u.on = false;
   // 以它为目标的「向目标移动」部队改为攻击最近敌人
   for (const o of b.units) if (o.mode === 0 && o.target === u.slot) (o.target = null), (o.mode = 1);
   evs.push({ t: 'retreat', slot: u.slot });
+  if (victor) rollSkillBook(b, victor, u, evs);
 }
 
 /**
@@ -82,13 +88,9 @@ function strike(b: Battle, a: Unit, d: Unit, counter: boolean, evs: Ev[]): void 
   const sub = counter ? 7 : TB.subtype[a.cls];
   if (!counter && a.cls >= 3 && a.cls <= 5) for (let i = 0; i < 8; i++) rand(b, 16);
   const { dmg, morale } = physical(b, a, d, counter);
-  // 正常模式先掷反击骰；特殊模式完全跳过该骰，改查守方自身射程。
-  const special = b.combatMode === 'special';
-  const roll = !special && TB.subtype[d.cls] === 0 ? rand(b, 150) : -1;
+  const roll = TB.subtype[d.cls] === 0 ? rand(b, 150) : -1;
   const lethal = dmg === d.hp;
-  const mayCounter = !counter && !lethal && (special
-    ? d.on && inside(b, d.x, d.y) && attackTargets(b, d).includes(a)
-    : roll >= 0 && d.str > roll && [0, 2, 5].includes(sub));
+  const mayCounter = !counter && !lethal && roll >= 0 && d.str > roll && [0, 2, 5].includes(sub);
   const gain = expGain(a, d, dmg);
   d.hp -= dmg;
   evs.push({ t: 'hit', a: a.slot, d: d.slot, dmg, morale, counter });
@@ -99,9 +101,91 @@ function strike(b: Battle, a: Unit, d: Unit, counter: boolean, evs: Ev[]): void 
   retire(b, a, evs);
 }
 
+type Extra = 'double' | 'counter-double' | 'assist';
+const trigger = (evs: Ev[], slot: number, skill: SkillId) => evs.push({ t: 'skill', slot, skill });
+
+/** 单段命中，绝不调自身；调度层统一控制追加攻击次数和来源。 */
+function specialHit(b: Battle, a: Unit, d: Unit, counter: boolean, evs: Ev[], extra?: Extra) {
+  a.facingLeft = facesLeft(b, a, d);
+  // 原有的弓系起手演出保留 8 次骰；新增出手不是完整回合行动，不再滚演出骰。
+  if (!counter && !extra && a.cls >= 3 && a.cls <= 5) for (let i = 0; i < 8; i++) rand(b, 16);
+  if (extra) trigger(evs, a.slot, extra);
+  if (rollBlock(b, a, d)) {
+    evs.push({ t: 'block', a: a.slot, d: d.slot, counter });
+    return;
+  }
+  if (!d.confused && hasSkill('special', a, 'sure-hit')) trigger(evs, a.slot, 'sure-hit');
+  let amount = rawPhysical(b, a, d, counter);
+  if (extra) {
+    const percent = extra === 'double' ? SKILL.doublePct : extra === 'counter-double' ? SKILL.doubleCounterPct : SKILL.assistPct;
+    amount = idiv(amount * percent, 100);
+  } else if (!counter && a.moved && hasSkill('special', a, 'charge')) {
+    amount = idiv(amount * (100 + SKILL.chargeBonus), 100);
+    trigger(evs, a.slot, 'charge');
+  }
+  if (hasSkill('special', d, 'guard')) amount = idiv(amount * (100 - SKILL.guardReduction), 100);
+  if (!counter && !extra) {
+    // 护卫只处理主动首击，不触发新行动、不改目标、不转嫁伤害。
+    const escort = b.units.filter(u => u !== d && u.on && u.hp > 0 && !u.confused && !foes(u, d) &&
+      u.skillBodyguardRound !== b.round && Math.abs(u.x - d.x) + Math.abs(u.y - d.y) === 1 &&
+      hasSkill(b.combatMode, u, 'bodyguard')).sort((x, y) => x.slot - y.slot)[0];
+    if (escort && amount > 1) {
+      const lower = Math.max(1, idiv(amount * (100 - SKILL.bodyguardReduction), 100));
+      if (lower < amount) {
+        escort.skillBodyguardRound = b.round;
+        amount = lower;
+        trigger(evs, escort.slot, 'bodyguard');
+      }
+    }
+    if (rollCritical(b, a)) {
+      amount = Math.max(1, amount) * SKILL.criticalMultiplier;
+      trigger(evs, a.slot, 'critical');
+    }
+  }
+  const dmg = Math.min(d.hp, Math.max(1, amount));
+  const morale = hitMorale(d, dmg);
+  const lethal = dmg === d.hp;
+  const gain = !extra || lethal ? expGain(a, d, dmg) : 0;
+  d.hp -= dmg;
+  evs.push({ t: 'hit', a: a.slot, d: d.slot, dmg, morale, counter });
+  if (!lethal) setMorale(b, d, d.morale - morale, evs);
+  addExp(a, gain, evs);
+  if (!extra && hasSkill('special', a, 'lifesteal')) {
+    const cap = maxHp(a.cls, a.level);
+    const heal = Math.min(cap - a.hp, idiv(dmg * SKILL.drainPct, 100), idiv(cap * SKILL.drainMaxPct, 100));
+    if (heal > 0) {
+      a.hp += heal;
+      trigger(evs, a.slot, 'lifesteal');
+      evs.push({ t: 'recover', slot: a.slot, hp: heal, morale: 0 });
+    }
+  }
+  retire(b, d, evs, a);
+}
+
+const canFollow = (b: Battle, a: Unit, d: Unit) =>
+  a.on && d.on && a.hp > 0 && d.hp > 0 && !a.confused && inside(b, a.x, a.y) && attackTargets(b, a).includes(d);
+
+/** 主攻 → 连击 → 守方反击 → 反击连击 → 同队支援；最多 5 段。后者都不能发起新交锋。 */
+function specialAttack(b: Battle, a: Unit, d: Unit, evs: Ev[]) {
+  specialHit(b, a, d, false, evs);
+  if (hasSkill('special', a, 'double') && canFollow(b, a, d)) specialHit(b, a, d, false, evs, 'double');
+  if (canFollow(b, d, a)) {
+    specialHit(b, d, a, true, evs);
+    if (hasSkill('special', d, 'counter-double') && canFollow(b, d, a)) specialHit(b, d, a, true, evs, 'counter-double');
+  }
+  if (!a.on || !d.on) return;
+  const helper = b.units.filter(u => u !== a && !foes(u, a) && u.skillAssistRound !== b.round &&
+    hasSkill('special', u, 'assist') && canFollow(b, u, d)).sort((x, y) => x.slot - y.slot)[0];
+  if (helper) {
+    helper.skillAssistRound = b.round;
+    specialHit(b, helper, d, false, evs, 'assist');
+  }
+}
+
 export function physicalAttack(b: Battle, a: Unit, d: Unit): Ev[] {
   const evs: Ev[] = [];
-  strike(b, a, d, false, evs);
+  if (b.combatMode === 'special') specialAttack(b, a, d, evs);
+  else strike(b, a, d, false, evs);
   return evs;
 }
 
@@ -142,6 +226,14 @@ export function strategyHit(b: Battle, a: Unit, d: Unit, divisor: number): boole
   return rand(b, v1) > threshold;
 }
 
+/** 洞察只消耗在真正成功的策略伤害，原版命中/伤害骰已经照常掷出。 */
+function strategyDamage(b: Battle, d: Unit, damage: number, evs: Ev[]): number {
+  if (damage <= 1 || d.skillInsightRound === b.round || !hasSkill(b.combatMode, d, 'insight')) return damage;
+  d.skillInsightRound = b.round;
+  trigger(evs, d.slot, 'insight');
+  return Math.max(1, idiv(damage * (100 - SKILL.insightReduction), 100));
+}
+
 /**
  * 攻击系策略的单次结算：成功判定 rand(施计方策略力) > 受计方策略力÷4（军乐队、妖术师、运输队加倍并伤害减半），
  * 伤害 = 基础威力 + 2×(智 + 等级×智÷50) − (对方智 + 对方等级×对方智÷50)，树林里的火计、雨天的水计 +25%，再加 0..伤害÷50 的随机值。
@@ -149,13 +241,13 @@ export function strategyHit(b: Battle, a: Unit, d: Unit, divisor: number): boole
 function attackOne(b: Battle, a: Unit, d: Unit, id: number, evs: Ev[], fromItem: boolean): void {
   if (id === BLAST) {
     // 火药：不看智力、地形、天气，固定威力，必定命中
-    const amount = Math.min(d.hp, (90 + rand(b, 21)) * 15);
+    const amount = Math.min(d.hp, strategyDamage(b, d, (90 + rand(b, 21)) * 15, evs));
     const lethal = amount === d.hp;
     const morale = lethal ? 0 : Math.min(d.morale, 30 + rand(b, 10));
     d.hp -= amount;
     evs.push({ t: 'cast', a: a.slot, d: d.slot, id, ok: true, dmg: amount, morale });
     if (!lethal) setMorale(b, d, d.morale - morale, evs);
-    retire(b, d, evs);
+    retire(b, d, evs, a);
     return;
   }
   const family = idiv(id, 5);
@@ -168,7 +260,7 @@ function attackOne(b: Battle, a: Unit, d: Unit, id: number, evs: Ev[], fromItem:
   const roll = rand(b, bound) & 0xff;
   const ok = fromItem || roll > threshold;
   const jitter = rand(b, idiv(dmg & 0xffff, 50)); // 失败也照样消耗这次随机数
-  const amount = ok ? Math.min(d.hp, dmg + jitter) : 0;
+  const amount = ok ? Math.min(d.hp, strategyDamage(b, d, dmg + jitter, evs)) : 0;
   const lethal = amount === d.hp;
   const morale = lethal ? 0 : Math.min(d.morale, amount === 0 ? 0 : Math.max(1, idiv(amount, 100)));
   const gain = ok ? expGain(a, d, amount) : 0;
@@ -176,7 +268,7 @@ function attackOne(b: Battle, a: Unit, d: Unit, id: number, evs: Ev[], fromItem:
   evs.push({ t: 'cast', a: a.slot, d: d.slot, id, ok, dmg: amount, morale });
   if (ok && !lethal) setMorale(b, d, d.morale - morale, evs);
   addExp(a, gain, evs);
-  retire(b, d, evs);
+  retire(b, d, evs, a);
 }
 
 /** 攻击系策略：按范围（单体 / 十字）依次结算。策略值由调用方扣，道具施放不扣。 */
@@ -277,6 +369,16 @@ export function upkeep(b: Battle, slot: number, evs: Ev[]): void {
     let gain = idiv(u.lead, 10) + moraleRoll + 1;
     if (u.morale + gain < 100 && u.morale + gain + 10 > 100) gain = 100 - u.morale;
     moraleGain += gain;
+  }
+  if (!u.confused && u.hp > 0) {
+    if (hasSkill(b.combatMode, u, 'recovery') && max > u.hp + hpGain) {
+      hpGain += idiv(max * SKILL.recoveryPct, 100);
+      trigger(evs, u.slot, 'recovery');
+    }
+    if (hasSkill(b.combatMode, u, 'focus') && u.mp < maxMp(u)) {
+      u.mp = Math.min(maxMp(u), u.mp + SKILL.focusMp);
+      trigger(evs, u.slot, 'focus');
+    }
   }
   if (!hpGain && !moraleGain) return;
   const hp0 = u.hp;

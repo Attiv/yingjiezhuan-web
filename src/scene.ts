@@ -1,12 +1,16 @@
 import * as Phaser from 'phaser';
+import {
+  battleHpOffset, battleUnitTransform, opaqueColumnSpan, DEFAULT_BATTLE_ATTACK_RATE, DEFAULT_BATTLE_HP_PLACEMENT, DEFAULT_BATTLE_UNIT_SIZE,
+  type BattleAttackRate, type BattleHpPlacement, type BattleUnitSize,
+} from './battle-display';
 import { facesLeft } from './facing';
-import { gridOfficer, shotOf, shotPose } from './grid-officers';
+import { gridOfficer, shotOf, shotPose, type Shot } from './grid-officers';
 import { allCaocaoActors, caocaoActors, caocaoFacing, type SpriteFacing } from './caocao-sprites';
 import { TOKEN_COLUMNS, tokenColumn } from './token-art';
 import { playSfx } from './audio';
 import { sfxOf } from './sfx-map';
 import { strategySpec } from './data/strategies';
-import { TB, bySlot } from './rules/core';
+import { TB, bySlot, maxHp } from './rules/core';
 import { levelOf } from './rules/turn';
 import { convert } from './zh';
 import type { Battle, Ev, Unit } from './rules/types';
@@ -85,6 +89,9 @@ export class BattleScene extends Phaser.Scene {
   private perUnit = false; // 占位棋子按部队序号取帧；原版棋子图按兵种与阵营取帧
   private tokenColumns = TOKEN_COLUMNS; // 每组动作的逻辑列数，不是紧凑图集的物理宽度
   private hp = new Map<number, number>(); // 画面上显示的兵力：事件一条条播，数字跟着一步步变
+  private gridActorsAtImpact = new Map<number, Phaser.GameObjects.Sprite>();
+  private opaqueIdleBounds = new WeakMap<Phaser.Textures.Frame, { left: number; right: number }>();
+  private silhouetteContext?: CanvasRenderingContext2D | null;
   private breath = new Map<number, number>(); // 每个棋子上一次的待机帧，错开相位
   private moving = new Set<number>();
   private mapPoses = new Map<number, { x: number; y: number; pose: SpriteFacing }>();
@@ -121,7 +128,7 @@ export class BattleScene extends Phaser.Scene {
   create() {
     this.manifest = this.cache.json.get('manifest') ?? {};
     this.marks = this.add.graphics().setDepth(1);
-    this.officerMarks = this.add.graphics().setDepth(1.8);
+    this.officerMarks = this.add.graphics().setName('board-officer-marks').setDepth(1.8);
     this.cursor = this.add.graphics().setDepth(1.5);
     this.keys = this.input.keyboard!.createCursorKeys();
     this.input.mouse?.disableContextMenu();
@@ -177,7 +184,14 @@ export class BattleScene extends Phaser.Scene {
     const pointerLeave = () => { if (!this.gesture) { this.pointerOnCanvas = false; this.pointerTouch = false; } };
     canvas.addEventListener('pointerleave', pointerLeave);
     this.game.events.on(Phaser.Core.Events.BLUR, leave);
-    const resize = (size: Phaser.Structs.Size) => this.cameras.main.setSize(size.width, size.height);
+    const resize = (size: Phaser.Structs.Size) => {
+      if (this.cameras.main.width === size.width && this.cameras.main.height === size.height) return;
+      this.clearGesture();
+      this.pointerOnCanvas = false;
+      this.hoverCell = '';
+      this.cameras.main.setSize(size.width, size.height);
+      this.onCameraChange();
+    };
     this.scale.on(Phaser.Scale.Events.RESIZE, resize);
     this.events.once('shutdown', () => {
       canvas.removeEventListener('pointerdown', down);
@@ -249,6 +263,29 @@ export class BattleScene extends Phaser.Scene {
     this.speed = Math.max(0, multiplier);
   }
 
+  private preferredUnitSize: BattleUnitSize = DEFAULT_BATTLE_UNIT_SIZE;
+  private hpPlacement: BattleHpPlacement = DEFAULT_BATTLE_HP_PLACEMENT;
+  private attackRate: BattleAttackRate = DEFAULT_BATTLE_ATTACK_RATE;
+  // Sample at the start of an event. A settings change cannot split one attack's
+  // frame clock, impact and cleanup across different speeds.
+  private attackMotion?: number;
+  private get motionDuration() { return this.attackMotion ?? this.speed; }
+  setBattleAttackRate(value: BattleAttackRate) { this.attackRate = value; }
+  setBattleHpPlacement(value: BattleHpPlacement) {
+    this.hpPlacement = value;
+    this.drawOfficerMarks();
+  }
+  setBattleUnitSize(value: BattleUnitSize) {
+    if (value === this.preferredUnitSize) return;
+    this.preferredUnitSize = value;
+    this.refreshBattleSprites();
+  }
+
+  private tileUnitScale(sprite: Phaser.GameObjects.Image | Phaser.GameObjects.Sprite, fit = 1) {
+    const { scale, originY } = battleUnitTransform(this.gridCombat ? 'special' : 'normal', this.preferredUnitSize, sprite.texture.key);
+    return sprite.setOrigin(.5, originY).setScale(fit * scale);
+  }
+
   /** 模式开关只刷新贴图：不重开战斗，不动相机、单位、血量、存档或当前回合。 */
   refreshBattleSprites() {
     this.b?.units.forEach(u => {
@@ -306,7 +343,6 @@ export class BattleScene extends Phaser.Scene {
       const u = this.b?.units.find((v) => v.slot === slot);
       if (!s.visible || this.moving.has(slot) || this.tweens.isTweening(s)) {
         this.breath.set(slot, -1);
-        s.setScale(1);
         if (u) s.setAngle(u.confused ? -16 : 0);
         return;
       }
@@ -318,7 +354,6 @@ export class BattleScene extends Phaser.Scene {
         this.paintToken(s, u, acted, phase === 1);
         this.breath.set(slot, row);
       }
-      s.setScale(1);
     });
   }
 
@@ -333,6 +368,7 @@ export class BattleScene extends Phaser.Scene {
     this.b = b;
     this.tweens.killAll();
     this.moving.clear();
+    this.gridActorsAtImpact.clear();
     this.mapPoses.clear();
     const [mapKey, tokKey] = [`map:${b.level}`, `tokens:${b.level}`];
     const art = this.manifest.levels?.[b.level];
@@ -481,6 +517,7 @@ export class BattleScene extends Phaser.Scene {
     if (u.confused) s.setTint(0x8acfff);
     else if (key && acted) s.setTint(0x777777);
     else s.clearTint();
+    this.tileUnitScale(s);
     return s;
   }
 
@@ -497,26 +534,84 @@ export class BattleScene extends Phaser.Scene {
     }
   }
 
-  /** 专属造型保留人物原色，脚下小菱形标明我军、友军、敌军，与通用棋子和小地图一致。 */
+  /** 测当前朝向的第一张待机帧，挥刀轨迹和移动切帧不会让血条忽长忽短。 */
+  private boardSilhouette(u: Unit, s: Phaser.GameObjects.Image | Phaser.GameObjects.Sprite) {
+    const key = s.texture.key;
+    const index = Number(s.frame.name);
+    const idle = key.startsWith('actor:caocao/') && Number.isFinite(index)
+      ? Math.floor(index / 8) * 8 : key.startsWith('actor:') ? 0 : this.frameOf(u, false);
+    const frame = s.texture.has(String(idle)) ? s.texture.get(idle) : s.frame;
+    let bounds = this.opaqueIdleBounds.get(frame);
+    if (!bounds) {
+      const { cutX, cutY, cutWidth, cutHeight } = frame;
+      if (this.silhouetteContext === undefined) {
+        this.silhouetteContext = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+      }
+      const g = this.silhouetteContext;
+      if (g && cutWidth > 0 && cutHeight > 0) {
+        try {
+          if (g.canvas.width !== cutWidth) g.canvas.width = cutWidth;
+          if (g.canvas.height !== cutHeight) g.canvas.height = cutHeight;
+          g.clearRect(0, 0, cutWidth, cutHeight);
+          g.drawImage(frame.source.image as CanvasImageSource, cutX, cutY, cutWidth, cutHeight, 0, 0, cutWidth, cutHeight);
+          bounds = opaqueColumnSpan(g.getImageData(0, 0, cutWidth, cutHeight).data, cutWidth, cutHeight) ?? undefined;
+        } catch { /* 无法读取特殊贴图时，保留可读的血条而不是停止绘制。 */ }
+      }
+      bounds ??= { left: frame.cutWidth * 0.2, right: frame.cutWidth * 0.8 };
+      this.opaqueIdleBounds.set(frame, bounds);
+    }
+    const center = (bounds.left + bounds.right) / 2 - frame.cutWidth / 2;
+    return { width: (bounds.right - bounds.left) * Math.abs(s.scaleX),
+      x: s.x + center * s.scaleX * (s.flipX ? -1 : 1) };
+  }
+
+  /** 特殊模式的兵力条采用演出中的兵力，而不是已预先结算的规则状态。 */
   private drawOfficerMarks() {
     const g = this.officerMarks;
     if (!g) return;
+    const depth = this.gridCombat ? 7.5 : 1.8;
+    if (g.depth !== depth) g.setDepth(depth);
     g.clear();
+    const cam = this.cameras.main;
+    // The gold stage frame overlays the canvas by eight logical CSS pixels.
+    // Reserve those pixels so an overhead bar doesn't vanish on row zero.
+    const rim = Math.ceil(8 / this.game.scale.zoom + 2);
+    const occupied: { left: number; top: number; width: number }[] = [];
     for (const u of this.b?.units ?? []) {
-      const s = this.tokens.get(u.slot);
-      if (!s?.visible || !(s.texture.key.startsWith('actor:duel/') || s.texture.key.startsWith('actor:caocao/'))) continue;
-      const x = Math.round(s.x), y = Math.round(s.y + CELL * .43);
-      const color = u.acted && u.mode === 7 && this.b.stage === 'player' ? 0x999999 : (this.gridCombat ? SPECIAL_SIDES : ORIGINAL_SIDES)[sideOf(u)];
-      if (this.b.combatMode === 'special') {
-        // 阵营点是固定菱形，不会随兵力改变，也不被误当成血条。
-        g.fillStyle(INK, .9).fillTriangle(x - 7, y + 1, x, y - 6, x + 7, y + 1)
-          .fillTriangle(x - 7, y + 1, x, y + 8, x + 7, y + 1);
-        g.fillStyle(color).fillTriangle(x - 4, y + 1, x, y - 3, x + 4, y + 1)
-          .fillTriangle(x - 4, y + 1, x, y + 5, x + 4, y + 1);
-      } else {
+      const token = this.tokens.get(u.slot);
+      const actor = this.gridCombat ? this.gridActorsAtImpact.get(u.slot) : undefined;
+      const s = actor ?? token;
+      if (!s?.visible || !s.alpha) continue;
+      const x = Math.round(s.x);
+      if (!this.gridCombat) {
+        if (!(s.texture.key.startsWith('actor:duel/') || s.texture.key.startsWith('actor:caocao/'))) continue;
+        const y = Math.round(s.y + CELL * .43);
+        const color = u.acted && u.mode === 7 && this.b.stage === 'player' ? 0x999999 : ORIGINAL_SIDES[sideOf(u)];
         g.fillStyle(INK, .9).fillRect(x - 13, y - 2, 26, 6);
         g.fillStyle(color).fillRect(x - 10, y, 20, 2);
+        continue;
       }
+      if (x < cam.scrollX || x >= cam.scrollX + this.viewW || s.y < cam.scrollY - 2 || s.y >= cam.scrollY + this.viewH) continue;
+      const silhouette = this.boardSilhouette(u, s);
+      const w = Math.max(4, Math.min(Math.floor(this.viewW - rim * 2), Math.round(silhouette.width))), h = 7;
+      const alpha = s.alpha;
+      const left = Math.round(Phaser.Math.Clamp(silhouette.x - w / 2, cam.scrollX + rim, cam.scrollX + this.viewW - w - rim));
+      const desired = s.y + battleHpOffset(this.hpPlacement, this.preferredUnitSize, CELL, token?.texture.key ?? s.texture.key);
+      const y0 = Math.max(3, cam.scrollY + rim);
+      const y1 = Math.min(this.b.h * CELL - 3, cam.scrollY + this.viewH - rim) - h;
+      let top = Math.round(Phaser.Math.Clamp(desired, y0, y1));
+      // Edge clamping must not put neighboring units' bars onto each other.
+      const overlap = () => occupied.some(rect => left < rect.left + rect.width + 2 && left + w + 2 > rect.left
+        && Math.abs(rect.top - top) < h + 2);
+      const step = top <= (y0 + y1) / 2 ? h + 2 : -(h + 2);
+      while (overlap() && top + step >= y0 && top + step <= y1) top += step;
+      if (overlap()) continue;
+      occupied.push({ left, top, width: w });
+      const strength = Phaser.Math.Clamp(this.hpOf(u.slot) / Math.max(1, maxHp(u.cls, u.level)), 0, 1);
+      g.fillStyle(0x0b1525, alpha * .94).fillRect(left, top, w, h);
+      g.fillStyle(0x3d4658, alpha).fillRect(left + 1, top + 1, w - 2, h - 2);
+      const fill = Math.round((w - 2) * strength);
+      if (fill) g.fillStyle(SPECIAL_SIDES[sideOf(u)], alpha).fillRect(left + 1, top + 1, fill, h - 2);
     }
   }
 
@@ -653,13 +748,15 @@ export class BattleScene extends Phaser.Scene {
   /** 把棋子对齐到当前状态：位置、是否在场；我军已行动的换成灰色那一帧，混乱的歪倒并发紫。 */
   sync() {
     this.hoverCell = ''; // 单位走入 / 离开鼠标所在格后，下帧刷新该格信息。
-    this.b.units.forEach((u) => {
-      const done = u.acted && this.b.stage === 'player' && u.mode === 7;
-      const s = this.paintToken(this.tk(u.slot), u, done).setPosition(mid(u.x), mid(u.y)).setDepth(2 + u.y / 100).setVisible(u.on).setAlpha(1).setScale(1);
-      s.setAngle(u.confused ? -16 : 0).setFlipX(this.mirror && !s.texture.key.startsWith('actor:caocao/') && facesLeft(this.b, u)).setTintMode(Phaser.TintModes.MULTIPLY);
-      this.hp.set(u.slot, u.hp);
-      this.breath.set(u.slot, 0); // 位置归零了，下一次呼吸重新算差值
-    });
+    this.b.units.forEach(u => this.syncUnit(u));
+    this.drawOfficerMarks();
+  }
+  private syncUnit(u: Unit) {
+    const done = u.acted && this.b.stage === 'player' && u.mode === 7;
+    const s = this.paintToken(this.tk(u.slot), u, done).setPosition(mid(u.x), mid(u.y)).setDepth(2 + u.y / 100).setVisible(u.on).setAlpha(1);
+    s.setAngle(u.confused ? -16 : 0).setFlipX(this.mirror && !s.texture.key.startsWith('actor:caocao/') && facesLeft(this.b, u)).setTintMode(Phaser.TintModes.MULTIPLY);
+    this.hp.set(u.slot, u.hp);
+    this.breath.set(u.slot, 0); // 位置归零了，下一次呼吸重新算差值
   }
   /** 画面上这支部队此刻显示的兵力（事件还没播到的扣减不算）。 */
   hpOf = (slot: number) => this.hp.get(slot) ?? 0;
@@ -712,20 +809,23 @@ export class BattleScene extends Phaser.Scene {
     const ty = Phaser.Math.Clamp(mid((y + y2) / 2) - this.viewH / 2, 0, Math.max(0, this.b.h * CELL - this.viewH));
     const visible = Math.min(x, x2) * CELL >= cam.scrollX + CELL && Math.max(x, x2) * CELL <= cam.scrollX + this.viewW - 2 * CELL && Math.min(y, y2) * CELL >= cam.scrollY + CELL && Math.max(y, y2) * CELL <= cam.scrollY + this.viewH - 2 * CELL;
     if (visible) return Promise.resolve();
-    if (instant || !this.speed) return cam.setScroll(tx, ty), Promise.resolve();
+    if (instant || !this.motionDuration) return cam.setScroll(tx, ty), Promise.resolve();
     return this.tween({ targets: cam, scrollX: tx, scrollY: ty, duration: 300, ease: 'Sine.easeInOut' });
   }
 
   private tween(config: Phaser.Types.Tweens.TweenBuilderConfig): Promise<void> {
+    const delay = this.attackMotion !== undefined && typeof config.delay === 'number' ? config.delay * this.attackMotion : config.delay;
     return new Promise((done) =>
-      this.tweens.add({ ...config, duration: Math.max(1, ((config.duration as number) ?? 200) * this.speed), onComplete: () => done() }));
+      this.tweens.add({ ...config, ...(delay !== undefined && { delay }),
+        duration: Math.max(1, ((config.duration as number) ?? 200) * this.motionDuration), onComplete: () => done() }));
   }
   private wait(ms: number): Promise<void> {
-    return new Promise((done) => this.time.delayedCall(Math.max(1, ms * this.speed), done));
+    return new Promise((done) => this.time.delayedCall(Math.max(1, ms * this.motionDuration), done));
   }
 
   /** 头顶飘字。 */
   private async float(u: Unit, text: string, color: string) {
+    if (this.attackMotion === 0) return;
     const s = this.tk(u.slot);
     const t = this.add.text(s.x, s.y - 30, convert(text), { ...FONT, color }).setOrigin(0.5, 1).setDepth(9).setScale(0.6);
     await this.tween({ targets: t, y: t.y - 44, scale: 1, duration: 420, ease: 'Back.easeOut' });
@@ -734,7 +834,7 @@ export class BattleScene extends Phaser.Scene {
   }
   /** 一笔特效：一张染色的贴图从 from 的样子变到 to 的样子，然后消失。关掉动效时不画。 */
   private async puff(key: string, x: number, y: number, tint: number, from: { scale: number; alpha?: number; angle?: number }, to: Record<string, unknown>, duration: number, delay = 0) {
-    if (!this.speed) return;
+    if (!this.motionDuration) return;
     if (delay) await this.wait(delay);
     const im = this.add.image(x, y, key).setTint(tint).setDepth(8).setScale(from.scale).setAlpha(from.alpha ?? 1).setAngle(from.angle ?? 0);
     // 形状先快后慢地展开，透明度反过来先慢后快：一开始看得清，收尾才淡掉
@@ -758,7 +858,7 @@ export class BattleScene extends Phaser.Scene {
     await Promise.all([
       this.puff('circle_02', s.x, s.y + 24, tint, { scale: 0.24, alpha: 0.9 }, { scale: 0.82, alpha: 0 }, 460),
       this.puff('twirl_01', s.x, s.y - 8, tint, { scale: 0.16, angle: 0 }, { scale: 0.46, angle: 150, alpha: 0 }, 480, 80),
-      this.tween({ targets: s, y: s.y - 5, duration: 150, yoyo: true, ease: 'Quad.easeOut' }),
+      this.gridCombat ? this.wait(300) : this.tween({ targets: s, y: s.y - 5, duration: 150, yoyo: true, ease: 'Quad.easeOut' }),
     ]);
   }
 
@@ -790,7 +890,7 @@ export class BattleScene extends Phaser.Scene {
             this.puff('scorch_01', s.x + dx, s.y - 220, 0x6b5a45, { scale: 0.9, alpha: 1 }, { y: s.y + 14, scale: 1, alpha: 0.15 }, 560, i * 130)),
           this.puff('circle_05', s.x, s.y + 6, 0xcbb894, { scale: 0.25, alpha: 0.9 }, { scale: 1.15, alpha: 0 }, 520, 380),
           this.puff('smoke_04', s.x, s.y, INK, { scale: 0.4, alpha: 0.5 }, { y: s.y - 52, scale: 0.9, alpha: 0 }, 640, 340));
-        if (this.speed) this.cameras.main.shake(180 * this.speed, 0.007);
+        if (this.motionDuration) this.cameras.main.shake(180 * this.motionDuration, 0.007);
         break;
       case 'mind':
         jobs.push(
@@ -813,15 +913,29 @@ export class BattleScene extends Phaser.Scene {
           this.puff('circle_05', s.x, s.y, BLAST, { scale: 0.3, alpha: 1 }, { scale: 1.6, alpha: 0 }, 420),
           this.puff('scorch_01', s.x, s.y, CINNABAR, { scale: 0.4, alpha: 1 }, { scale: 1.5, alpha: 0 }, 520),
           this.puff('smoke_04', s.x, s.y - 20, INK, { scale: 0.4, alpha: 0.8 }, { y: s.y - 110, scale: 1.1, alpha: 0 }, 760, 160));
-        if (this.speed) this.cameras.main.shake(260 * this.speed, 0.012);
+        if (this.motionDuration) this.cameras.main.shake(260 * this.motionDuration, 0.012);
         break;
     }
-    if (ok) jobs.push(this.tween({ targets: s, x: s.x + 6, duration: 50, yoyo: true, repeat: 3 }));
+    if (ok) jobs.push(this.gridCombat ? this.wait(400) : this.tween({ targets: s, x: s.x + 6, duration: 50, yoyo: true, repeat: 3 }));
     await Promise.all(jobs);
   }
 
-  /** 格子交锋复用已校验的特写帧表；每格只放一个演员，地图棋子保持原状态。 */
-  private async gridStrike(a: Unit, d: Unit, onImpact?: () => void) {
+  private makeGridMissile(shot: Shot) {
+    const missile = this.add.graphics().setName(`grid-flight:${shot}`).setDepth(8).setVisible(false);
+    if (shot === 'stone') {
+      missile.fillStyle(0x332f35).fillRect(-6, -5, 12, 10).fillStyle(0x987f67).fillRect(-4, -4, 8, 6)
+        .fillStyle(0xefcd91).fillRect(-3, -3, 4, 2);
+    } else {
+      const length = shot === 'bolt' ? 17 : 25;
+      missile.lineStyle(5, INK).lineBetween(-length, 0, 0, 0)
+        .lineStyle(2, shot === 'bolt' ? 0xeee1bf : 0xffcc76).lineBetween(-length, 0, 0, 0)
+        .fillStyle(0xe8efeb).fillTriangle(1, 0, -6, -3, -6, 3);
+    }
+    return missile;
+  }
+
+  /** 格子交锋：按帧原地挥击。只有远程投射物移动，攻守双方不离格。 */
+  private async gridStrike(a: Unit, d: Unit, onImpact?: () => void, blocked = false) {
     const tokens = [this.tk(a.slot), this.tk(d.slot)];
     const visible = tokens.map((s) => s.visible);
     const actors = [a, d].map((u, i) => {
@@ -830,10 +944,10 @@ export class BattleScene extends Phaser.Scene {
       const ac = spec && this.ready.has(spec) ? spec : undefined;
       const key = ac ? this.ready.get(ac)! : token.texture.key;
       const sprite = this.add.sprite(token.x, token.y, key, ac?.anims.idle.frames[0] ?? token.frame.name)
-        .setName(`grid-actor:${u.slot}`).setDepth(7)
-        .setScale(ac ? CELL / Math.max(ac.frameWidth, ac.frameHeight) : token.scaleX);
+        .setName(`grid-actor:${u.slot}`).setDepth(7);
+      this.tileUnitScale(sprite, ac ? CELL / Math.max(ac.frameWidth, ac.frameHeight) : 1);
       if (!ac) sprite.setTint(token.tintTopLeft);
-      sprite.anims.timeScale = 1 / Math.max(this.speed, 0.25);
+      sprite.anims.timeScale = 1 / Math.max(this.motionDuration, 0.125);
       return { sprite, ac, anim: ac && this.actorAnim(ac), x: token.x, y: token.y };
     });
     const [att, def] = actors;
@@ -841,23 +955,14 @@ export class BattleScene extends Phaser.Scene {
     const dx = def.x - att.x, dy = def.y - att.y;
     const distance = Math.hypot(dx, dy) || 1;
     const ranged = TB.range[a.cls] >= 2 && TB.range[a.cls] !== 255;
-    const advance = ranged ? 0 : Math.min(CELL * 0.42, distance * 0.42);
     att.sprite.setFlipX(!att.ac?.localUrl && facesLeft(this.b, a, d));
     def.sprite.setFlipX(!def.ac?.localUrl && facesLeft(this.b, d, a));
     const shot = shotOf(a.cls);
-    const missile = shot && this.add.graphics().setName(`grid-flight:${shot}`).setDepth(8).setVisible(false);
-    if (missile) {
-      if (shot === 'stone') {
-        missile.fillStyle(0x332f35).fillRect(-6, -5, 12, 10).fillStyle(0x987f67).fillRect(-4, -4, 8, 6)
-          .fillStyle(0xefcd91).fillRect(-3, -3, 4, 2);
-      } else {
-        const length = shot === 'bolt' ? 17 : 25;
-        missile.lineStyle(5, INK).lineBetween(-length, 0, 0, 0)
-          .lineStyle(2, shot === 'bolt' ? 0xeee1bf : 0xffcc76).lineBetween(-length, 0, 0, 0)
-          .fillStyle(0xe8efeb).fillTriangle(1, 0, -6, -3, -6, 3);
-      }
-    }
-    tokens.forEach((s) => s.setVisible(false));
+    const missile = shot ? this.makeGridMissile(shot) : undefined;
+    tokens.forEach((s, i) => {
+      s.setVisible(false);
+      this.gridActorsAtImpact.set(i === 0 ? a.slot : d.slot, actors[i].sprite);
+    });
     try {
       let hurt: Promise<void> = Promise.resolve();
       await new Promise<void>((done) => {
@@ -866,22 +971,19 @@ export class BattleScene extends Phaser.Scene {
         const impact = () => {
           if (hit) return;
           hit = true;
-          const recoil = () => this.tween({ targets: def.sprite, x: def.x + dx / distance * 8,
-            y: def.y + dy / distance * 8, duration: 105, yoyo: true, ease: 'Sine.easeOut' });
+          if (blocked) { onImpact?.(); return; } // 兵力不变，也不播受击或后仰
           if (def.ac) {
             hurt = new Promise<void>((finish) => def.sprite.once('animationcomplete', () => finish()));
             def.sprite.play(`${def.anim}:hurt`);
-            if (def.ac.localUrl || def.ac === gridOfficer(d)) hurt = Promise.all([hurt, recoil()]).then(() => {});
+            if (def.ac.localUrl || def.ac === gridOfficer(d)) hurt = Promise.all([hurt, this.wait(210)]).then(() => {});
           } else {
-            // 民众没有攻击/受击图集。仅守方沿用棋子后撤，不能使出手方也丢失专属帧或弹道。
-            hurt = recoil();
+            // 没有受击帧的民众，在原格用短暂受击闪光反馈。
+            hurt = this.puff('scorch_01', def.x, def.y, CINNABAR, { scale: 0.20, alpha: .9 }, { scale: .55, alpha: 0 }, 210);
           }
           onImpact?.();
         };
         const update = (_an: unknown, frame: Phaser.Animations.AnimationFrame) => {
           const index = frame.index - 1;
-          const progress = Phaser.Math.Clamp(index / Math.max(at, 1), 0, 1);
-          att.sprite.setPosition(att.x + dx / distance * advance * progress, att.y + dy / distance * advance * progress);
           if (shot && missile) {
             const start = Math.floor(at * .35);
             const pose = shotPose(shot, (index - start) / Math.max(1, at - start),
@@ -902,17 +1004,56 @@ export class BattleScene extends Phaser.Scene {
         if (at <= 0) impact();
       });
       await hurt;
-      if (!ranged) await this.tween({ targets: att.sprite, x: att.x, y: att.y, duration: 160, ease: 'Sine.easeInOut' });
+      if (!ranged) await this.wait(160); // 保留原来一招的收式时长，不再移动回位。
     } finally {
       missile?.destroy();
+      this.gridActorsAtImpact.delete(a.slot);
+      this.gridActorsAtImpact.delete(d.slot);
       actors.forEach(({ sprite }) => { this.tweens.killTweensOf(sprite); sprite.destroy(); });
       tokens.forEach((s, i) => s.setVisible(visible[i]));
     }
   }
 
-  /** 一次出手：有已登记演员时在原地图播攻击/受击帧；缺图时保留棋子前冲。 */
-  private async strike(a: Unit, d: Unit, onImpact?: () => void) {
-    if (this.gridCombat && this.ready.has(this.gridActorOf(a, d)!)) return this.gridStrike(a, d, onImpact);
+  /** 没有攻击帧的棋子也在原格出手：身体倾一下，挥击或弹道到目标格。 */
+  private async staticGridStrike(a: Unit, d: Unit, onImpact?: () => void, blocked = false) {
+    const sa = this.tk(a.slot), sd = this.tk(d.slot);
+    const [baseAngle, depth] = [sa.angle, sa.depth];
+    const dx = sd.x - sa.x, dy = sd.y - sa.y, distance = Math.hypot(dx, dy) || 1;
+    const [ux, uy] = [dx / distance, dy / distance];
+    const heading = Phaser.Math.RadToDeg(Math.atan2(dy, dx));
+    const shot = shotOf(a.cls), missile = shot ? this.makeGridMissile(shot) : undefined;
+    sa.setDepth(7);
+    try {
+      await this.tween({ targets: sa, angle: baseAngle + (sa.flipX ? -8 : 8), duration: 110, ease: 'Quad.easeOut' });
+      if (missile && shot) {
+        const flight = { t: 0 };
+        await this.tween({ targets: flight, t: 1, duration: 245, ease: 'Linear', onUpdate: () => {
+          const pose = shotPose(shot, flight.t, sa.x + ux * CELL * .24, sa.y + uy * CELL * .24, sd.x, sd.y, CELL);
+          missile.setVisible(true).setPosition(pose.x, pose.y).setRotation(pose.angle);
+        } });
+      } else await this.wait(100);
+      onImpact?.();
+      missile?.setVisible(false);
+      await Promise.all([
+        this.tween({ targets: sa, angle: baseAngle, duration: blocked ? 160 : 200, ease: 'Sine.easeInOut' }),
+        !blocked && this.puff(shot ? 'scorch_01' : 'slash_03', sd.x, sd.y, shot ? CINNABAR : INK,
+          { scale: .36, angle: heading, alpha: .94 }, { scale: .7, alpha: 0 }, 320),
+      ]);
+    } finally {
+      missile?.destroy();
+      sa.setAngle(baseAngle).setDepth(depth);
+    }
+  }
+
+  /** 特殊模式原格交锋；正常模式保留 DOS 特写及缺图时的原版演出。 */
+  private async strike(a: Unit, d: Unit, onImpact?: () => void, blocked = false) {
+    if (this.gridCombat) {
+      this.aimToken(a, d);
+      this.aimToken(d, a);
+      return this.ready.has(this.gridActorOf(a, d)!)
+        ? this.gridStrike(a, d, onImpact, blocked)
+        : this.staticGridStrike(a, d, onImpact, blocked);
+    }
     const [sa, sd] = [this.tk(a.slot), this.tk(d.slot)];
     const state = [sa, sd].map((s) => ({ x: s.x, y: s.y, depth: s.depth, flipX: s.flipX, tint: s.tintTopLeft }));
     try {
@@ -935,15 +1076,20 @@ export class BattleScene extends Phaser.Scene {
         await this.tween({ targets: sa, x: hx + ux * CELL * 0.42, y: hy + uy * CELL * 0.42, duration: 90, ease: 'Cubic.easeIn' });
       }
       onImpact?.();
-      this.cameras.main.shake(110 * this.speed, 0.004);
+      if (blocked) {
+        if (!ranged) await this.tween({ targets: sa, x: hx, y: hy, duration: 160, ease: 'Sine.easeInOut' });
+        return;
+      }
+      this.cameras.main.shake(110 * this.motionDuration, 0.004);
       sd.setTint(0xffffff).setTintMode(Phaser.TintModes.FILL);
-      this.time.delayedCall(70, () => sd.clearTint().setTintMode(Phaser.TintModes.MULTIPLY));
+      this.time.delayedCall(this.attackMotion === undefined ? 70 : 70 * this.attackMotion,
+        () => sd.clearTint().setTintMode(Phaser.TintModes.MULTIPLY));
       await Promise.all([
         // slash_03 是一道朝右鼓的弧，转到出手方向上
         ranged || this.puff('slash_03', sd.x - ux * 10, sd.y - uy * 10, INK, { scale: 0.42, angle: angle - 28 }, { scale: 0.86, angle: angle + 22, alpha: 0 }, 320),
         this.puff('scorch_01', sd.x, sd.y, CINNABAR, { scale: 0.24, alpha: 0.95 }, { scale: 0.7, alpha: 0 }, 300),
         this.tween({ targets: sd, x: sd.x + ux * 10, y: sd.y + uy * 10, duration: 60, yoyo: true, repeat: 1, ease: 'Quad.easeOut' }),
-        ranged || this.tween({ targets: sa, x: hx, y: hy, duration: 200, delay: 60 * this.speed, ease: 'Quad.easeOut' }),
+        ranged || this.tween({ targets: sa, x: hx, y: hy, duration: 200, delay: this.attackMotion === undefined ? 60 * this.speed : 60, ease: 'Quad.easeOut' }),
       ]);
     } finally {
       [sa, sd].forEach((s, i) => s.setPosition(state[i].x, state[i].y).setDepth(state[i].depth)
@@ -953,6 +1099,13 @@ export class BattleScene extends Phaser.Scene {
 
   /** onImpact 同步命中兵力；onActionEnd 在攻击动画结束、伤害飘字前收起对阵条。 */
   async play(ev: Ev, onImpact?: () => void, onActionEnd?: () => void): Promise<void> {
+    const accelerated = this.gridCombat && (ev.t === 'hit' || ev.t === 'block' || ev.t === 'castbegin' || ev.t === 'cast');
+    if (accelerated) this.attackMotion = this.speed / this.attackRate;
+    try { await this.playEvent(ev, onImpact, onActionEnd); }
+    finally { if (accelerated) this.attackMotion = undefined; }
+  }
+
+  private async playEvent(ev: Ev, onImpact?: () => void, onActionEnd?: () => void): Promise<void> {
     const b = this.b;
     const unit = (slot: number) => bySlot(b, slot)!;
     switch (ev.t) {
@@ -1012,7 +1165,7 @@ export class BattleScene extends Phaser.Scene {
         // 有特写时横幅盖住战场，镜头不必再慢慢卷过去（那 300ms 全成了出手前的空等）。
         await this.focus(a.x, a.y, this.speed > 0 && cutin, d);
         const impact = () => { this.hp.set(d.slot, defenderHp - ev.dmg); const fx = sfxOf(ev, b); if (fx) playSfx(fx); onImpact?.(); };
-        if (!this.speed) impact();
+        if (!this.motionDuration) impact();
         else if (cutin) {
           this.aimToken(a, d); this.aimToken(d, a);
           await this.cutin(a, d, defenderHp, impact);
@@ -1022,18 +1175,36 @@ export class BattleScene extends Phaser.Scene {
         await this.float(d, `-${ev.dmg}`, '#ffcf55');
         break;
       }
+      case 'block': {
+        const [a, d] = [unit(ev.a), unit(ev.d)];
+        await this.focus(a.x, a.y, false, d);
+        let shimmer: Promise<void> | undefined;
+        const impact = () => {
+          playSfx('hit', 0.45);
+          if (this.motionDuration) {
+            const s = this.tk(d.slot);
+            shimmer = this.puff('circle_02', s.x, s.y - 10, PURPLE, { scale: 0.24, alpha: 0.95 }, { scale: 0.58, alpha: 0 }, 280);
+          }
+          onImpact?.();
+        };
+        if (this.motionDuration) await this.strike(a, d, impact, true);
+        else impact();
+        onActionEnd?.();
+        await Promise.all([shimmer, this.float(d, '格挡', '#8acfff')]);
+        break;
+      }
       case 'castbegin': {
         const a = unit(ev.slot);
         this.aimToken(a);
         await this.focus(a.x, a.y);
-        await this.castBegin(a, ev.id);
+        if (this.attackMotion !== 0) await this.castBegin(a, ev.id);
         break;
       }
       case 'cast': {
         const d = unit(ev.d);
         this.hp.set(d.slot, this.hpOf(d.slot) - ev.dmg);
         await this.focus(d.x, d.y);
-        await Promise.all([this.castHit(d, ev.id, ev.ok), this.float(d, ev.ok ? `-${ev.dmg}` : '识破', ev.ok ? '#ffcf55' : '#8acfff')]);
+        if (this.attackMotion !== 0) await Promise.all([this.castHit(d, ev.id, ev.ok), this.float(d, ev.ok ? `-${ev.dmg}` : '识破', ev.ok ? '#ffcf55' : '#8acfff')]);
         break;
       }
       case 'duel': {
@@ -1091,7 +1262,13 @@ export class BattleScene extends Phaser.Scene {
         break;
       }
       case 'spawn': {
-        this.sync();
+        if (this.gridCombat) {
+          for (const slot of ev.slots) {
+            const u = unit(slot);
+            if (u && this.tokens.has(slot)) this.syncUnit(u);
+          }
+          this.drawOfficerMarks();
+        } else this.sync();
         await Promise.all(ev.slots.map((slot) => {
           const s = this.tk(slot);
           return this.puff('circle_05', s.x, s.y, CINNABAR, { scale: 0.2, alpha: 0.9 }, { scale: 0.9, alpha: 0 }, 480);

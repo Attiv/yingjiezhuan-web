@@ -2,10 +2,11 @@ import { aiOrder, decide, executionTarget } from './ai';
 import { castAttack, castSupport, conditionRecovery, physicalAttack, strategyUsable, upkeep, useItem } from './combat';
 import { specOf } from '../data/items';
 import { strategySpec } from '../data/strategies';
-import { TB, attackTargets, bySlot, foes, friendly, itemName, knownStrategies, maxHp, maxMp, moveCost, rand, rangeCells, unitAt } from './core';
-import { canStop, reachField, route, type Field } from './move';
+import { TB, attackTargets, bySlot, foes, friendly, itemName, knownStrategies, maxHp, maxMp, moveCost, moveCostFor, rand, rangeCells, unitAt } from './core';
+import { canStop, hostileAdjacent, reachField, route, type Field } from './move';
 import type { Battle, CombatMode, Flag, Roster, Unit } from './types';
 import type { Ev } from './types';
+import { hasSkill, learnedSkills, PASSIVE_SKILLS, pathfinderTerrain } from './skills';
 
 export interface UnitInit {
   slot: number;
@@ -194,7 +195,7 @@ function freeCell(b: Battle, u: Unit): [number, number] | undefined {
         if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
         const [x, y] = [u.x + dx, u.y + dy];
         if (x < 0 || y < 0 || x >= b.w || y >= b.h || busy(x, y)) continue;
-        if (moveCost(u.cls, b.terrain[y * b.w + x]) === 255) continue;
+        if (moveCostFor(b, u, b.terrain[y * b.w + x]) === 255) continue;
         return [x, y];
       }
     }
@@ -217,6 +218,7 @@ export function newBattle(level: Level, seed: number, roster: Roster = {}, opts:
       mode: i.mode, target: i.target ?? null, goal: i.goal ?? null, items: [...(kept?.items ?? i.items ?? [])],
       commander: !!i.commander, group: i.group,
       ...(kept?.trainerCopy && { trainerCopy: true }),
+      ...(i.slot < 15 && kept?.learnedSkills?.length && { learnedSkills: learnedSkills(kept.learnedSkills).filter(id => !PASSIVE_SKILLS[id].playerOnly || i.mode === 7) }),
     };
     u.mp = maxMp(u);
     return u;
@@ -524,15 +526,22 @@ function step(b: Battle, u: Unit, f: Field, x: number, y: number): Ev[] {
   const path = route(b, u, f, x, y);
   need(path && canStop(b, u, f, x, y), '没有可走的路线');
   if (path.length < 2) return [];
-  b.undo = u.mode === 7 ? { slot: u.slot, x: u.x, y: u.y, facingLeft: u.facingLeft } : null;
+  b.undo = u.mode === 7 ? { slot: u.slot, x: u.x, y: u.y, facingLeft: u.facingLeft, ...(u.skillTerrainStop && { skillTerrainStop: u.skillTerrainStop }) } : null;
   for (let i = 1; i < path.length; i++) {
     const dx = path[i][0] - path[i - 1][0];
     if (dx) u.facingLeft = dx < 0;
   }
   u.x = x;
   u.y = y;
+  if (u.skillTerrainStop) delete u.skillTerrainStop;
+  const terrain = b.terrain[y * b.w + x];
+  if (b.combatMode === 'special' && pathfinderTerrain(terrain) && moveCost(u.cls, terrain) === 255) u.skillTerrainStop = [x, y];
   u.moved = true;
-  return [{ t: 'move', slot: u.slot, path }];
+  const through = hasSkill(b.combatMode, u, 'breakthrough') && path.slice(1, -1).some(([px, py]) => {
+    const other = unitAt(b, px, py);
+    return (other && foes(u, other)) || hostileAdjacent(b, u, px, py);
+  });
+  return [...(through ? [{ t: 'skill', slot: u.slot, skill: 'breakthrough' } as const] : []), { t: 'move', slot: u.slot, path }];
 }
 
 /** 取消指令菜单：退回原位，移动作废。 */
@@ -542,6 +551,8 @@ export function undoMove(b: Battle): boolean {
   u.x = b.undo.x;
   u.y = b.undo.y;
   u.facingLeft = b.undo.facingLeft;
+  if (u.skillTerrainStop) delete u.skillTerrainStop;
+  if (b.undo.skillTerrainStop) u.skillTerrainStop = b.undo.skillTerrainStop;
   u.moved = false;
   b.undo = null;
   return true;
@@ -760,4 +771,5 @@ export const harvest = (b: Battle): Roster =>
   Object.fromEntries(b.units.filter((u) => u.mode === 7 && friendly(u.slot)).map((u) => [u.key ?? u.name, {
     level: u.level, exp: u.exp, items: [...u.items], cls: u.cls, lead: u.lead, str: u.str, int: u.int,
     ...(u.trainerCopy && { trainerCopy: true }),
+    ...(u.learnedSkills?.length && { learnedSkills: learnedSkills(u.learnedSkills) }),
   }]));

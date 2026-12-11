@@ -21,7 +21,7 @@ try {
   await toggle.waitFor();
   await page.waitForFunction(() => window.__yjz?.scene?.tokens?.size > 0);
   const normal = await currentState();
-  const installed = await page.evaluate(() => window.__yjz.scene.textures.exists('actor:caocao/liu-bei-foot'));
+  const installed = await page.evaluate(() => window.__yjz.scene.textures.exists('actor:caocao/liu-bei-horse'));
   assert.ok(installed, '干净检出也必须包含随仓库提供的素材包');
   {
     assert.equal(normal.combatMode, 'normal');
@@ -37,6 +37,7 @@ try {
     console.log('✓ 标题真实按钮触发关闭动画状态下的即时换图与正常模式复原');
 
     const { checks, shots } = await page.evaluate(async () => {
+      const { battleUnitCalibration } = await import('/src/battle-display.ts');
       const { scene } = window.__yjz, original = scene.b;
       const cam = scene.cameras.main, b = structuredClone(original);
       const fake = (key, cls, slot, x, y = 9) => ({ ...original.units[0], cls, slot, x, y, key, name: key,
@@ -54,7 +55,8 @@ try {
         await scene.setBattle(b);
         for (const u of b.units) {
           const token = scene.tokens.get(u.slot);
-          assert(token.texture.key.startsWith('actor:caocao/') && token.texture.key.endsWith('--' + color) && token.displayWidth === 96 && token.displayHeight === 96,
+          const renderSize = 96 * 1.2 * battleUnitCalibration(token.texture.key);
+          assert(token.texture.key.startsWith('actor:caocao/') && token.texture.key.endsWith('--' + color) && Math.abs(token.displayWidth - renderSize) < .01 && Math.abs(token.displayHeight - renderSize) < .01,
             `${color}方全兵种 ${u.cls} 运行图色不匹配 ${token.texture.key}`);
         }
       }
@@ -63,7 +65,7 @@ try {
         fake('lu_bu', 6, 15, 9), fake('fake-cart', 2, 16, 10), fake('fake-stone', 5, 17, 11),
       ];
       await scene.setBattle(b);
-      assert(scene.tokens.get(0).texture.key === 'actor:caocao/liu-bei-foot', '刘备步战用本包明确近似图');
+      assert(scene.tokens.get(0).texture.key === 'actor:caocao/liu-bei-horse', '刘备短兵仍按指定骑马图显示');
       const setCam = async () => { cam.setScroll(3 * 96, 3 * 96); await new Promise(r => scene.game.events.once('postrender', r)); };
       const snap = () => new Promise(r => scene.game.renderer.snapshotArea(
         Math.round(5.9 * 96 - cam.worldView.x), Math.round(8.2 * 96 - cam.worldView.y), 600, 238, i => r(i.src)));

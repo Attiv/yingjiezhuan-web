@@ -42,11 +42,13 @@ public final class MainActivity extends ComponentActivity {
     private static final int IMPORT_FILE = 1, EXPORT_FILE = 2;
     private static final int MAX_ARCHIVE_BYTES = 10 * 1024 * 1024;
     private WebView webView;
+    private WebDavCredentialVault webDavCredentials;
     private ValueCallback<Uri[]> fileCallback;
     private byte[] pendingExport;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        webDavCredentials = new WebDavCredentialVault(this);
         webView = new WebView(this);
         webView.setBackgroundColor(0xff0c1430);
         setContentView(webView);
@@ -100,6 +102,23 @@ public final class MainActivity extends ComponentActivity {
                 (view, message, origin, mainFrame, reply) -> {
                     if (mainFrame && ORIGIN.equals(origin.toString())) exportFile(message.getData());
                 });
+            // The secure credential bridge is restricted to the packaged main document.
+            WebViewCompat.addWebMessageListener(webView, "AndroidWebDavSecure", Collections.singleton(ORIGIN),
+                (view, message, origin, mainFrame, reply) -> {
+                    if (!mainFrame || !ORIGIN.equals(origin.toString()) || !((ORIGIN + "/index.html").equals(view.getUrl()))) return;
+                    String raw = message.getData();
+                    if (raw == null || raw.length() > 12 * 1024 * 1024) return;
+                    new Thread(() -> {
+                        try {
+                            JSONObject command = new JSONObject(raw);
+                            String id = command.getString("id");
+                            if (!id.matches("[A-Za-z0-9-]{1,80}")) return;
+                            Object result = secureWebDav(command);
+                            String response = new JSONObject().put("id", id).put("result", result).toString();
+                            runOnUiThread(() -> { if (!isDestroyed()) reply.postMessage(response); });
+                        } catch (Exception ignored) { /* Unrecognized messages cannot retrieve any data. */ }
+                    }, "webdav-secure").start();
+                });
             if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 WebViewCompat.addDocumentStartJavaScript(webView, bridge, Collections.singleton(ORIGIN));
             }
@@ -138,73 +157,120 @@ public final class MainActivity extends ComponentActivity {
         }
     }
 
+    private Object secureWebDav(JSONObject command) throws Exception {
+        String action = command.optString("action");
+        String url = command.optString("url"), user = command.optString("username");
+        switch (action) {
+            case "state":
+                boolean saved = false;
+                if (!url.isEmpty() && !user.isEmpty()) {
+                    try { saved = webDavCredentials.has(WebDavCredentialVault.scope(url, user)); }
+                    catch (Exception ignored) { /* An invalid address has no credentials. */ }
+                }
+                return new JSONObject().put("storage", "native").put("saved", saved);
+            case "forget":
+                try { return webDavCredentials.forget(WebDavCredentialVault.scope(url, user)); }
+                catch (Exception failure) { return false; }
+            case "request":
+                return webDavExchange(command.optString("method"), url, command.optString("authorization"),
+                    command.optString("body"), command.optJSONObject("credential"));
+            default:
+                return JSONObject.NULL;
+        }
+    }
+
     private final class WebDavBridge {
+        // Keep compatibility with older views, but never give the legacy JavaScript interface vault access.
         @JavascriptInterface public void request(String id, String method, String address, String authorization, String body) {
             if (id == null || !id.matches("[A-Za-z0-9-]{1,80}")) return;
             new Thread(() -> {
-                int status = 0;
-                String responseBody = "", errorMessage = "";
-                HttpURLConnection connection = null;
-                try {
-                    if (address == null || address.length() > 2048) throw new IllegalArgumentException("WebDAV 地址无效。");
-                    Uri uri = Uri.parse(address);
-                    if (!("GET".equals(method) || "PUT".equals(method)) || !"https".equals(uri.getScheme()) ||
-                            uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null) {
-                        throw new IllegalArgumentException("WebDAV 地址无效。");
-                    }
-                    if (authorization != null && !authorization.isEmpty() &&
-                            (authorization.length() > 4096 || !authorization.startsWith("Basic ") ||
-                                authorization.contains("\r") || authorization.contains("\n"))) {
-                        throw new IllegalArgumentException("WebDAV 账号信息无效。");
-                    }
-                    byte[] bytes = "PUT".equals(method) ? body.getBytes(StandardCharsets.UTF_8) : new byte[0];
-                    if (bytes.length > MAX_ARCHIVE_BYTES) throw new IllegalArgumentException("存档超过 10 MB，无法上传。");
-                    connection = (HttpURLConnection) new URL(address).openConnection();
-                    connection.setConnectTimeout(15000);
-                    connection.setReadTimeout(20000);
-                    connection.setInstanceFollowRedirects(false);
-                    connection.setUseCaches(false);
-                    connection.setRequestMethod(method);
-                    if (authorization != null && !authorization.isEmpty()) connection.setRequestProperty("Authorization", authorization);
-                    if ("PUT".equals(method)) {
-                        connection.setDoOutput(true);
-                        connection.setRequestProperty("Content-Type", "application/octet-stream");
-                        connection.setFixedLengthStreamingMode(bytes.length);
-                        try (OutputStream stream = connection.getOutputStream()) { stream.write(bytes); }
-                    }
-                    status = connection.getResponseCode();
-                    if (status >= 200 && status < 300 && "GET".equals(method)) {
-                        try (InputStream stream = connection.getInputStream()) { responseBody = readWebDavBody(stream); }
-                    }
-                } catch (Exception exception) {
-                    status = 0;
-                    errorMessage = exception instanceof IllegalArgumentException ? exception.getMessage() :
-                        "连接失败，请检查网络、地址和 HTTPS 证书。";
-                    Log.w("Yingjiezhuan", "WebDAV request failed", exception);
-                } finally {
-                    if (connection != null) connection.disconnect();
-                }
-                int resultStatus = status;
-                String resultBody = responseBody, resultError = errorMessage;
+                JSONObject result = webDavExchange(method, address, authorization, body, null);
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
-                    String script = "window.__yjzWebDavResolve?.(" + JSONObject.quote(id) + "," + resultStatus + "," +
-                        JSONObject.quote(resultBody) + "," + JSONObject.quote(resultError) + ")";
+                    String script = "window.__yjzWebDavResolve?.(" + JSONObject.quote(id) + "," + result.optInt("status") + "," +
+                        JSONObject.quote(result.optString("body")) + "," + JSONObject.quote(result.optString("error")) + ")";
                     webView.evaluateJavascript(script, null);
                 });
             }, "webdav-sync").start();
         }
+    }
 
-        private String readWebDavBody(InputStream stream) throws Exception {
-            ByteArrayOutputStream output = new ByteArrayOutputStream();
-            byte[] buffer = new byte[8192];
-            int read;
-            while ((read = stream.read(buffer)) != -1) {
-                if (output.size() + read > MAX_ARCHIVE_BYTES) throw new IllegalArgumentException("云端存档超过 10 MB，已拒绝下载。");
-                output.write(buffer, 0, read);
+    private JSONObject webDavExchange(String method, String address, String authorization, String body, JSONObject credential) {
+        int status = 0;
+        String responseBody = "", errorMessage = "", credentialWarning = "";
+        HttpURLConnection connection = null;
+        try {
+            if (address == null || address.length() > 2048) throw new IllegalArgumentException("WebDAV 地址无效。");
+            Uri uri = Uri.parse(address);
+            if (!("GET".equals(method) || "PUT".equals(method)) || !"https".equals(uri.getScheme()) ||
+                    uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null || uri.getQuery() != null) {
+                throw new IllegalArgumentException("WebDAV 地址无效。");
             }
-            return new String(output.toByteArray(), StandardCharsets.UTF_8);
+            if (authorization == null) authorization = "";
+            if (!authorization.isEmpty() && (authorization.length() > 4096 || !authorization.matches("Basic [A-Za-z0-9+/]+={0,2}"))) {
+                throw new IllegalArgumentException("WebDAV 账号信息无效。");
+            }
+            if (body == null || ("GET".equals(method) && !body.isEmpty())) throw new IllegalArgumentException("WebDAV 请求内容无效。");
+            String scope = null;
+            boolean remember = false;
+            if (credential != null) {
+                String user = credential.getString("username");
+                scope = WebDavCredentialVault.scope(address, user);
+                if (authorization.isEmpty()) authorization = webDavCredentials.get(scope, user);
+                else {
+                    WebDavCredentialVault.verifyAuthorization(authorization, user);
+                    remember = credential.optBoolean("remember");
+                }
+            }
+            byte[] bytes = "PUT".equals(method) ? body.getBytes(StandardCharsets.UTF_8) : new byte[0];
+            if (bytes.length > MAX_ARCHIVE_BYTES) throw new IllegalArgumentException("存档超过 10 MB，无法上传。");
+            connection = (HttpURLConnection) new URL(address).openConnection();
+            connection.setConnectTimeout(15000);
+            connection.setReadTimeout(20000);
+            connection.setInstanceFollowRedirects(false);
+            connection.setUseCaches(false);
+            connection.setRequestMethod(method);
+            if (!authorization.isEmpty()) connection.setRequestProperty("Authorization", authorization);
+            if ("PUT".equals(method)) {
+                connection.setDoOutput(true);
+                connection.setRequestProperty("Content-Type", "application/octet-stream");
+                connection.setFixedLengthStreamingMode(bytes.length);
+                try (OutputStream stream = connection.getOutputStream()) { stream.write(bytes); }
+            }
+            status = connection.getResponseCode();
+            if (status >= 200 && status < 300) {
+                if ("GET".equals(method)) {
+                    try (InputStream stream = connection.getInputStream()) { responseBody = readWebDavBody(stream); }
+                }
+                if (scope != null && remember) {
+                    try { webDavCredentials.save(scope, authorization); }
+                    catch (Exception failure) { credentialWarning = "同步已完成，但系统未能保存密码。"; }
+                }
+            }
+        } catch (Exception exception) {
+            status = 0;
+            errorMessage = exception instanceof IllegalArgumentException ? exception.getMessage() :
+                "连接失败，请检查网络、地址和 HTTPS 证书。";
+        } finally {
+            if (connection != null) connection.disconnect();
         }
+        JSONObject result = new JSONObject();
+        try {
+            result.put("status", status).put("body", responseBody).put("error", errorMessage);
+            if (!credentialWarning.isEmpty()) result.put("credentialWarning", credentialWarning);
+        } catch (org.json.JSONException ignored) { /* Fixed keys/values always encode. */ }
+        return result;
+    }
+
+    private String readWebDavBody(InputStream stream) throws Exception {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int read;
+        while ((read = stream.read(buffer)) != -1) {
+            if (output.size() + read > MAX_ARCHIVE_BYTES) throw new IllegalArgumentException("云端存档超过 10 MB，已拒绝下载。");
+            output.write(buffer, 0, read);
+        }
+        return new String(output.toByteArray(), StandardCharsets.UTF_8);
     }
 
     private void exportFile(String message) {

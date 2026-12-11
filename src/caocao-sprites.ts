@@ -1,8 +1,10 @@
 import type { Actor } from './scene';
 import type { Unit } from './rules/types';
+import { isLiMing, isPlaceholderFace, officerFace, officerName } from './officer-identity';
+import game from './data/game.json';
 
-/** 随项目的运行图集开箱可用；本机实验素材仍可通过被 Git 忽略的目录覆盖。 */
-const png = import.meta.glob<string>(['./battle-atlases/*.png', './local-caocao/*.png'], { eager: true, query: '?url', import: 'default' });
+/** 只读取发布用运行图集；保留的本机导入输出不参与开发或打包。 */
+const png = import.meta.glob<string>('./battle-atlases/*.png', { eager: true, query: '?url', import: 'default' });
 const byClass: Readonly<Record<number, string>> = {
   0: 'sword', 1: 'heavy-infantry', 3: 'archer', 4: 'crossbow', 6: 'light-cavalry',
   7: 'heavy-cavalry', 8: 'heavy-cavalry', 9: 'bandit', 10: 'bandit-chief', 11: 'bandit',
@@ -13,7 +15,8 @@ const riders = [6, 7, 8], foot = [0, 1, 9, 10, 11, 14, 16];
 const named: readonly Named[] = [
   { profile: 'cao-cao-horse', roles: riders, names: ['cao_cao', '曹操'] },
   { profile: 'cao-ren', roles: foot, names: ['cao_ren', '曹仁'] },
-  { profile: 'liu-bei-horse', roles: riders, names: ['liu_bei', '刘备', '劉備'] },
+  // 指定骑马原图也作为短兵／长兵刘备的专属外观；仅绘图，不触碰兵种或战斗数值。
+  { profile: 'liu-bei-horse', roles: [0, 1, ...riders], names: ['liu_bei', '刘备', '劉備'] },
   { profile: 'guan-yu-horse', roles: riders, names: ['guan_yu', '关羽', '關羽'] },
   { profile: 'guan-yu-foot', roles: foot, names: ['guan_yu', '关羽', '關羽'] },
   { profile: 'guan-ping', roles: foot, names: ['guan_ping', '关平', '關平'] },
@@ -50,32 +53,44 @@ const specialByClass: Readonly<Record<number, string>> = {
   16: 'tribal', 17: 'civilian',
 };
 const specialNamed: readonly Named[] = [
-  { profile: 'lu-bu-approx', roles: riders, names: ['lu_bu', '吕布', '呂布'] },
+  { profile: 'lu-bu-approx', roles: riders, names: ['lu_bu', 'lv_bu', '吕布', '呂布'] },
   { profile: 'liu-bei-foot', roles: foot, names: ['liu_bei', '刘备', '劉備'] },
   { profile: 'beast-gan-ning', roles: [13], names: ['gan_ning', '甘宁', '甘寧'] },
   { profile: 'guard-foot', roles: foot, names: ['zhang_liao', '张辽', '張遼'] },
   { profile: 'light-cavalry', roles: riders, names: ['guan_ping', '关平', '關平'] },
 ];
 const isMountedInPack = new Set(['sun-jian', 'sun-ce']);
-type SpriteUnit = Pick<Unit, 'key' | 'name' | 'cls'>;
+/** 拼音的连接符、全角、声调不改变身份；中文简繁别名仍由资料表逐一确定。 */
+const visualAlias = (name?: string) => officerName(name).normalize('NFD').toLowerCase()
+  .replace(/\p{M}/gu, '').replace(/[-_‐‑–—]+/g, '');
+const portraits = new Map(Object.entries(game.officers).map(([key, u]) => [visualAlias(key), officerFace(u.face)]));
+const knownArt = [...named, ...specialNamed].map(entry => ({
+  ...entry, aliases: new Set(entry.names.map(visualAlias)), portrait: portraits.get(visualAlias(entry.names[0])),
+}));
+const explicitKeys = new Set([...portraits.keys(), ...knownArt.flatMap(entry => [...entry.aliases])]);
+type SpriteUnit = Pick<Unit, 'key' | 'name' | 'cls'> & Partial<Pick<Unit, 'face'>>;
 export function caocaoProfile(u: SpriteUnit, available: (profile: string) => boolean, special = false): string | undefined {
   if (!special) return undefined; // 正常模式禁止替换任何一支 DOS 棋子。
-  const identity = u.key ?? u.name;
-  const matches = (entry: Named) => entry.names.includes(identity)
-    || (/^person_\d+$/.test(identity) && entry.names.includes(u.name));
-  const eligible = (entry: Named) => (isMountedInPack.has(entry.profile) ? riders : entry.roles).includes(u.cls)
-    && matches(entry) && available(entry.profile);
-  const own = named.find(eligible);
-  if (own) return own.profile;
-  const similar = specialNamed.find(eligible);
-  return similar?.profile ?? [specialByClass[u.cls] ?? 'sword', 'sword'].find(available);
+  if (u.cls === 13 && isLiMing(u) && available('li-ming-tiger')) return 'li-ming-tiger';
+  const key = visualAlias(u.key), name = visualAlias(u.name);
+  const face = officerFace(u.face);
+  const fallback = !key || /^(person|origp)\d+$/.test(key);
+  // 真实已知的另一人用自己的 ID；只有未命名旧编号或可核对的姓名＋肖像允许补认。
+  const matches = (entry: typeof knownArt[number]) => entry.aliases.has(key) || (
+    !explicitKeys.has(key) && entry.aliases.has(name) && (
+      (fallback && (!entry.portrait || isPlaceholderFace(face) || face === entry.portrait)) ||
+      (entry.portrait?.startsWith('faces/') && face === entry.portrait)
+    ));
+  const own = knownArt.find(entry => (isMountedInPack.has(entry.profile) ? riders : entry.roles).includes(u.cls)
+    && matches(entry) && available(entry.profile));
+  return own?.profile ?? [specialByClass[u.cls] ?? 'sword', 'sword'].find(available);
 }
 
 export type SpriteFacing = 0 | 1 | 2 | 3;
 /** 源图四向行序：前、左、右、后；同格只保留已有方向。 */
 export const caocaoFacing = (dx: number, dy: number, fallback: SpriteFacing): SpriteFacing =>
   dx && Math.abs(dx) >= Math.abs(dy) ? (dx < 0 ? 1 : 2) : dy ? (dy < 0 ? 3 : 0) : fallback;
-const url = (id: string) => png['./local-caocao/' + id + '.png'] ?? png['./battle-atlases/' + id + '.png'];
+const url = (id: string) => png['./battle-atlases/' + id + '.png'];
 const actors = new Map<string, readonly Actor[]>();
 const uniforms = ['red', 'green', 'blue'] as const; // 我军、友军、敌军（同 sideOf 顺序）
 export function caocaoActors(u: SpriteUnit, special = false, side?: 0 | 1 | 2): readonly Actor[] | undefined {
@@ -88,10 +103,9 @@ export function caocaoActors(u: SpriteUnit, special = false, side?: 0 | 1 | 2): 
   const atlas = profile && atlasFor(profile);
   return atlas ? posesFor(atlas) : undefined;
 }
-/** 保持立即换兵种/切模式；不为完整三色组重复加载可选的基础图。 */
+/** 预加载运行图集，让换兵种和切模式即时生效。 */
 export function allCaocaoActors(): Actor[] {
-  return [...new Set(Object.keys(png).map(path => path.slice(path.lastIndexOf('/') + 1, -4)))]
-    .filter(id => id !== 'snake' && !uniforms.every(color => url(`${id}--${color}`))).flatMap(posesFor);
+  return Object.keys(png).flatMap(path => posesFor(path.slice(path.lastIndexOf('/') + 1, -4)));
 }
 function posesFor(profile: string): readonly Actor[] {
   let poses = actors.get(profile);

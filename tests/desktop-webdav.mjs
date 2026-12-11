@@ -1,7 +1,7 @@
 // 可传入打包后的 .app 可执行文件路径；使用临时用户目录和无 CORS 的 HTTPS 服务。
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -49,8 +49,8 @@ try {
     try { await fetch(url, { headers: { Authorization: 'Basic dGVzdDp0ZXN0' } }); return 'allowed'; }
     catch { return 'blocked'; }
   }, origin + '/save.yjzsave'), 'blocked');
-  const request = (method, path = '/save.yjzsave', authorization = '', body = '') => page.evaluate(
-    args => window.DesktopWebDav.request(...args), [method, origin + path, authorization, body]);
+  const request = (method, path = '/save.yjzsave', authorization = '', body = '', credential) => page.evaluate(
+    args => window.DesktopWebDav.request(...args), [method, origin + path, authorization, body, credential]);
   assert.deepEqual(await request('PUT', '/save.yjzsave', 'Basic dGVzdDp0ZXN0', 'YJZENC1:桌面存档'), { status: 201, body: '', error: '' });
   const upload = requests.at(-1);
   assert.equal(upload.headers.authorization, 'Basic dGVzdDp0ZXN0');
@@ -80,8 +80,48 @@ try {
   assert.equal(await frame.evaluate(() => typeof window.DesktopWebDav), 'undefined');
   await iframe.evaluate(element => element.remove());
   console.log('PASS browser CORS rejection, native HTTPS upload/download, Basic auth, HTTP errors, redirect rejection, size limits, IPC validation and frame isolation');
-  assert.match((await request('GET', '/slow')).error, /超时/);
-  console.log('PASS native request timeout');
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    // Authentication and file I/O use the real Electron processes. Replace only OS
+    // encryption in this disposable test process so no user's keychain is accessed.
+    await desktop.evaluate(({ safeStorage }) => {
+      safeStorage.isAsyncEncryptionAvailable = async () => true;
+      safeStorage.encryptStringAsync = async text => Buffer.from(Buffer.from(text).map(byte => byte ^ 0x5a));
+      safeStorage.decryptStringAsync = async bytes => ({ result: Buffer.from(bytes.map(byte => byte ^ 0x5a)).toString('utf8') });
+    });
+    const credential = { username: 'synthetic-account', remember: true };
+    const token = 'Basic ' + Buffer.from('synthetic-account:fixture-secret-1').toString('base64');
+    const path = '/scope-a/yingjiezhuan-normal-saves.yjzsave';
+    const state = (path, username = credential.username) => page.evaluate(
+      ([url, account]) => window.DesktopWebDav.credentialState(url, account), [origin + path, username]);
+    assert.deepEqual(await state(path), { storage: 'native', saved: false });
+    const mismatch = await request('GET', path, token, '', { ...credential, username: 'other' });
+    assert.match(mismatch.error, /账号信息无效/);
+    assert.deepEqual(await state(path), { storage: 'native', saved: false });
+    assert.equal((await request('PUT', path, token, 'YJZENC1:settings-fixture', credential)).status, 201);
+    assert.deepEqual(await state(path), { storage: 'native', saved: true });
+    const directory = join(temporary, 'profile', 'webdav-credentials');
+    const files = readdirSync(directory);
+    assert.equal(files.length, 1);
+    const ciphertext = readFileSync(join(directory, files[0]), 'utf8');
+    assert.ok(!ciphertext.includes('fixture-secret-1') && !ciphertext.includes(token));
+    const isolated = requests.length;
+    const wrong = await request('GET', '/scope-b/yingjiezhuan-normal-saves.yjzsave', '', '', credential);
+    assert.match(wrong.error, /找不到.*已保存密码/);
+    assert.equal(requests.length, isolated);
+    const reuse = await request('GET', '/scope-a/yingjiezhuan-alt-saves.yjzsave', '', '', credential);
+    assert.equal(reuse.status, 200);
+    assert.equal(requests.at(-1).headers.authorization, token);
+    assert.ok(!JSON.stringify(reuse).includes(token));
+    assert.ok(await page.evaluate(([url, account]) => window.DesktopWebDav.forgetCredential(url, account),
+      [origin + path, credential.username]));
+    assert.deepEqual(await state(path), { storage: 'native', saved: false });
+    assert.deepEqual(readdirSync(directory), []);
+    console.log('PASS native credential store: scope, secret never returned, ciphertext, cross-campaign reuse, and delete');
+  }
+  if (process.env.WEBDAV_SKIP_SLOW !== '1') {
+    assert.match((await request('GET', '/slow')).error, /超时/);
+    console.log('PASS native request timeout');
+  }
 } finally {
   await desktop?.close();
   server?.closeAllConnections();

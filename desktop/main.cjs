@@ -1,6 +1,7 @@
-const { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, net, protocol, safeStorage, shell } = require('electron');
 const { join, resolve, sep } = require('node:path');
 const { pathToFileURL } = require('node:url');
+const { makeWebDavCredentialVault, webDavCredentialScope, verifyWebDavAuthorization } = require('./webdav-credentials.cjs');
 
 app.setName('Yingjiezhuan');
 // 标准安全源让包内的绝对资源路径、fetch 和加密存档都能工作。
@@ -28,18 +29,30 @@ else app.whenReady().then(async () => {
     }
   });
   const window = new BrowserWindow({
-    title: '三国志英杰传', width: 1280, height: 960, minWidth: 800, minHeight: 600,
-    useContentSize: true, autoHideMenuBar: true, backgroundColor: '#05070f',
+    title: '三国志英杰传', width: 1280, height: 960, minWidth: 640, minHeight: 480, resizable: true,
+    useContentSize: true, autoHideMenuBar: true, backgroundColor: '#0c1430',
     icon: join(root, 'icons/pwa-512.png'),
     webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, preload: join(__dirname, 'preload.cjs') },
   });
-  ipcMain.handle('webdav:request', async (event, method, address, authorization, body) => {
+  const vault = makeWebDavCredentialVault(join(app.getPath('userData'), 'webdav-credentials'), safeStorage, process.platform);
+  const checkWebDavFrame = event => {
+    if (event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url !== 'app://game/index.html') {
+      throw new Error('WebDAV 请求来源无效。');
+    }
+  };
+  ipcMain.handle('webdav:credential-state', async (event, address, username) => {
+    try { checkWebDavFrame(event); return await vault.state(address, username); }
+    catch { return { storage: 'none', saved: false }; }
+  });
+  ipcMain.handle('webdav:forget-credential', async (event, address, username) => {
+    try { checkWebDavFrame(event); return await vault.forget(address, username); }
+    catch { return false; }
+  });
+  ipcMain.handle('webdav:request', async (event, method, address, authorization, body, credential) => {
     const controller = new AbortController();
     let timer;
     try {
-      if (event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url !== 'app://game/index.html') {
-        throw new Error('WebDAV 请求来源无效。');
-      }
+      checkWebDavFrame(event);
       if (!['GET', 'PUT'].includes(method) || typeof address !== 'string' || address.length > 2048) {
         throw new Error('WebDAV 请求无效。');
       }
@@ -52,6 +65,18 @@ else app.whenReady().then(async () => {
         throw new Error('WebDAV 账号信息无效。');
       }
       if (typeof body !== 'string' || (method === 'GET' && body !== '')) throw new Error('WebDAV 请求内容无效。');
+      let scope = null;
+      let remember = false;
+      if (credential !== undefined) {
+        if (!credential || typeof credential !== 'object' || typeof credential.remember !== 'boolean') {
+          throw new Error('WebDAV 账号信息无效。');
+        }
+        scope = webDavCredentialScope(url.href, credential.username);
+        if (authorization) {
+          verifyWebDavAuthorization(authorization, credential.username);
+          remember = credential.remember;
+        } else authorization = await vault.get(scope, credential.username);
+      }
       const maximum = 10 * 1024 * 1024;
       if (Buffer.byteLength(body) > maximum) throw new Error('存档超过 10 MB，无法上传。');
       timer = setTimeout(() => controller.abort(), 30_000);
@@ -84,7 +109,12 @@ else app.whenReady().then(async () => {
         } finally { reader.releaseLock(); }
         responseBody = Buffer.concat(chunks).toString('utf8');
       } else await response.body?.cancel();
-      return { status: response.status, body: responseBody, error: '' };
+      const result = { status: response.status, body: responseBody, error: '' };
+      if (response.ok && scope && remember) {
+        try { await vault.save(scope, authorization); }
+        catch { result.credentialWarning = '同步已完成，但系统未能保存密码。'; }
+      }
+      return result;
     } catch (error) {
       return { status: 0, body: '', error: controller.signal.aborted
         ? 'WebDAV 请求超时，请检查网络和服务器地址。' : error.message };

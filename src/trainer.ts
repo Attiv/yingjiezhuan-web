@@ -5,7 +5,8 @@
 import { specOf } from './data/items';
 import { officers } from './data/game';
 import { maxHp, maxMp, moveCost, unitAt } from './rules/core';
-import type { Battle, Roster, Unit } from './rules/types';
+import type { Battle, CombatMode, Roster, Unit } from './rules/types';
+import { MAX_BOOK_STACK, canLearnSkill, isSkillId, learnedSkills, type SkillId } from './rules/skills';
 import type { Story } from './story';
 
 /** 左上角连点三下后要输入的密码。 */
@@ -173,4 +174,48 @@ export function syncUnit(u: Unit, r: Roster[string]): void {
   u.items = [...r.items];
   u.hp = maxHp(u.cls, u.level);
   u.mp = maxMp(u);
+}
+
+/** Skill edits are separate from heals, equipment granting and ordinary bag changes. */
+export function setTrainerSkillBook(mode: CombatMode, story: Pick<Story, 'skillBooks'>, id: unknown, count: number): boolean {
+  if (mode !== 'special' || !isSkillId(id) || !Number.isInteger(count) || count < 0 || count > MAX_BOOK_STACK) return false;
+  if (count === 0) {
+    if (story.skillBooks) delete story.skillBooks[id];
+  } else (story.skillBooks ??= {})[id] = count;
+  return true;
+}
+
+type PartyState = Pick<Story, 'party' | 'roster'>;
+
+function trainerControlledUnits(story: PartyState, id: string, battle?: Battle) {
+  return battle?.units.filter((u) => u.key === id && u.slot >= 0 && u.slot < 15 && u.mode === 7
+    && (!story.roster[id]?.trainerCopy || u.trainerCopy)) ?? [];
+}
+
+/** The player-owned roster and controlled battlefield copy are distinct from same-name enemy or scripted ally units. */
+export function trainerSkillLearner(story: PartyState, id: string, battle?: Battle) {
+  if (!Object.hasOwn(officers, id) || !story.party.includes(id)) return;
+  const o = officers[id], r = story.roster[id], units = trainerControlledUnits(story, id, battle);
+  const u = units.find((unit) => unit.on) ?? units[0];
+  return { key: id, name: o.name, face: o.face, cls: u?.cls ?? r?.cls ?? o.cls,
+    learnedSkills: learnedSkills(u?.learnedSkills ?? r?.learnedSkills), isPlayer: true,
+    ...(u ? { slot: u.slot, mode: u.mode } : {}) };
+}
+
+export function editTrainerSkill(
+  mode: CombatMode, story: PartyState, officer: string, id: SkillId, action: 'grant' | 'forget', battle?: Battle,
+): boolean {
+  if (mode !== 'special' || (battle && battle.combatMode !== 'special') || !isSkillId(id)) return false;
+  const learner = trainerSkillLearner(story, officer, battle);
+  if (!learner) return false; // no NPC or enemy can be targeted via injected IDs
+  const current = learner.learnedSkills;
+  if (action === 'grant' ? !canLearnSkill(learner, id) : !current.includes(id)) return false;
+  const o = officers[officer];
+  const r = (story.roster[officer] ??= { level: o.level, exp: 0, items: [...(o.items ?? [])] });
+  const next = action === 'grant' ? [...current, id] : current.filter((skill) => skill !== id);
+  r.learnedSkills = next;
+  for (const u of trainerControlledUnits(story, officer, battle)) {
+    u.learnedSkills = [...next]; // avoid aliasing roster or replenishing HP/MP
+  }
+  return true;
 }

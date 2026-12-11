@@ -126,16 +126,16 @@ export async function verifyCombatAnimation(page) {
       const clash = document.querySelector('#clash');
       const duel = document.querySelector('#duel');
       if (!(clash instanceof HTMLElement) || !(duel instanceof HTMLElement)) throw new Error('找不到战斗对阵层');
-      for (const { a, d, counter, cls, label, moves, key, direction = [1, 0], shot, defenderCls = 0 } of [
-        { a: 0, d: 15, counter: false, cls: 0, label: '格子攻击', moves: true },
-        { a: 0, d: 15, counter: false, cls: 3, label: '格子弓箭', moves: false, direction: [2, 0], shot: 'arrow' },
-        { a: 15, d: 0, counter: true, cls: 0, label: '格子反击', moves: true },
-        { a: 15, d: 0, counter: true, cls: 4, label: '格子弩矢反击', moves: false, direction: [2, 1], shot: 'bolt' },
-        { a: 0, d: 15, counter: false, cls: 5, label: '格子投石车', moves: false, direction: [0, 3], shot: 'stone' },
-        { a: 0, d: 15, counter: false, cls: 3, defenderCls: 17, label: '弓兵对无受击图集的民众', moves: false, direction: [2, 0], shot: 'arrow' },
-        { a: 0, d: 15, counter: false, cls: 6, label: '关羽向下纵列交锋', moves: true, key: 'guan_yu', direction: [0, 1] },
-        { a: 15, d: 0, counter: true, cls: 7, label: '张飞骑兵横向反击', moves: true, key: 'zhang_fei' },
-        { a: 0, d: 15, counter: false, cls: 8, label: '吕布骑兵向上交锋', moves: true, key: 'lu_bu', direction: [0, -1] },
+      for (const { a, d, counter, cls, label, key, direction = [1, 0], shot, defenderCls = 0 } of [
+        { a: 0, d: 15, counter: false, cls: 0, label: '格子攻击' },
+        { a: 0, d: 15, counter: false, cls: 3, label: '格子弓箭', direction: [2, 0], shot: 'arrow' },
+        { a: 15, d: 0, counter: true, cls: 0, label: '格子反击' },
+        { a: 15, d: 0, counter: true, cls: 4, label: '格子弩矢反击', direction: [2, 1], shot: 'bolt' },
+        { a: 0, d: 15, counter: false, cls: 5, label: '格子投石车', direction: [0, 3], shot: 'stone' },
+        { a: 0, d: 15, counter: false, cls: 3, defenderCls: 17, label: '弓兵对无受击图集的民众', direction: [2, 0], shot: 'arrow' },
+        { a: 0, d: 15, counter: false, cls: 6, label: '关羽向下纵列交锋', key: 'guan_yu', direction: [0, 1] },
+        { a: 15, d: 0, counter: true, cls: 7, label: '张飞骑兵横向反击', key: 'zhang_fei' },
+        { a: 0, d: 15, counter: false, cls: 8, label: '吕布骑兵向上交锋', key: 'lu_bu', direction: [0, -1] },
       ]) {
         for (const [i, u] of b.units.entries()) Object.assign(u, {
           key: 'test-soldier', name: '士兵', cls: 0, x: 5 + i * direction[0], y: 5 + i * direction[1], facingLeft: i === 0,
@@ -158,7 +158,7 @@ export async function verifyCombatAnimation(page) {
         if (key && token(a).texture.key !== `actor:${attSpec.sheet}`) throw new Error(`${label}待机还在用通用骑兵`);
         const flight = () => scene.children.list.find(child => child.name?.startsWith('grid-flight:'));
         const ballistics = [];
-        let hitFlight, prematureDamage = false;
+        let hitFlight, hitFlash = false, prematureDamage = false;
         const actor = slot => scene.children.list.find(child => child.name === `grid-actor:${slot}`);
         const sample = slot => {
           const s = actor(slot);
@@ -173,6 +173,7 @@ export async function verifyCombatAnimation(page) {
           if (!impacts && scene.hpOf(d) !== hpBefore) prematureDamage = true;
           const f = flight();
           if (f?.visible) ballistics.push([f.name, f.x, f.y]);
+          hitFlash ||= scene.children.list.some(obj => obj.texture?.key === 'scorch_01' && obj.x === token(d).x && obj.y === token(d).y);
           if (state.every(Boolean)) {
             samples.push(state);
             hiddenTokens ??= [token(a), token(d)].map(s => ({ ...tokenState(s), visible: true }));
@@ -222,25 +223,78 @@ export async function verifyCombatAnimation(page) {
           if (!samples.some(([, s]) => s.anim === `${scene.actorAnim(defSpec)}:hurt` && defSpec.anims.hurt.frames.includes(s.frame)))
             throw new Error(`${label}必须播放守方实际受击帧`);
         } else if (!samples.every(([, s]) => s.texture === token(d).texture.key)
-            || !samples.some(([, s]) => Math.hypot(s.x - token(d).x, s.y - token(d).y) > 1))
+            || !hitFlash)
           throw new Error(`${label}无图守方应保留自己的棋子并作受击反馈`);
         const impactIndex = attSpec.anims.attack.impact ?? attSpec.anims.attack.frames.length - 1;
         if (atImpact?.[0]?.frame !== attSpec.anims.attack.frames[impactIndex] || (defSpec && atImpact?.[1]?.anim !== `${scene.actorAnim(defSpec)}:hurt`))
           throw new Error(`${label}命中必须与攻击 impact 帧和守方受击同步`);
-        if (samples.some(state => state.some(s => Math.max(s.width, s.height) > 96.01))) throw new Error(`${label}演员尺寸必须适配单格`);
+        if (samples.some(state => state.some((s, i) => {
+          const idle = token(i ? d : a);
+          return Math.max(s.width, s.height) > 96 * 1.2 * 1.45 + .01 ||
+            (s.texture === idle.texture.key && (Math.abs(s.width - idle.displayWidth) > .01
+              || Math.abs(s.height - idle.displayHeight) > .01));
+        }))) throw new Error(`${label}演员须保持地图棋子校准后的比例与上限`);
         const face = (x, y) => x && Math.abs(x) >= Math.abs(y) ? (x < 0 ? 1 : 2) : y < 0 ? 3 : 0;
         if (attSpec.localUrl ? (atImpact[0].flipX || Math.floor(atImpact[0].frame / 8) !== face(dx,dy))
           : atImpact[0].flipX !== (dx ? dx < 0 : attacker.facingLeft)) throw new Error(`${label}攻击者没面向对手`);
         if (defSpec?.localUrl ? (atImpact[1].flipX || Math.floor(atImpact[1].frame / 8) !== face(-dx,-dy))
           : atImpact[1].flipX !== (dx ? dx > 0 : defender.facingLeft)) throw new Error(`${label}防守者没面向对手`);
-        const approached = attacks.some(([s]) => ((s.x - start[0]) * dx + (s.y - token(a).y) * dy) / Math.hypot(dx, dy) > 1);
-        if (approached !== moves || (!moves && samples.some(([s]) => Math.hypot(s.x - start[0], s.y - token(a).y) > 0.1)))
-          throw new Error(moves ? `${label}必须在格子上进身` : `${label}必须保持射击距离`);
+        if (samples.some(state => state.some((s, i) => Math.hypot(s.x - start[i], s.y - token(i ? d : a).y) > .01)))
+          throw new Error(`${label}攻守双方的逐帧坐标必须严格留在原格`);
         if (visibleToken || JSON.stringify(endState) !== JSON.stringify(hiddenTokens)) throw new Error(`${label}演出时应隐藏地图棋子，结束恢复位置、贴图帧、朝向、深度和尺寸`);
         if (Math.abs(token(a).x - start[0]) > 0.1 || Math.abs(token(d).x - start[1]) > 0.1 || actor(a) || actor(d)) throw new Error(`${label}结束后必须回到原格并清理演员`);
-        checks.push(`${label}：${defSpec ? '实际攻击/受击帧' : '攻击帧与原棋子受击后撤'}、impact 同步、单格尺寸与完整复位正常`);
+        checks.push(`${label}：${defSpec ? '实际攻击/受击帧' : '攻击帧与原棋子原地受击闪光'}、impact 同步、原格站定、单格尺寸与完整复位正常`);
       }
       checks.push('格子模式：present 攻击、远程攻击与两种反击均绕过 DOM 对阵层');
+      {
+        const initial = b.units.slice();
+        const { physicalAttack } = await import('/src/rules/combat.ts');
+        const fresh = (index,slot,x,y,learnedSkills) => ({ ...initial[index], slot, x, y, cls:0, hp:1800,
+          str:50,lead:50,level:5,mode:slot>=15?1:7,key:'test-soldier',name:'士兵',on:true,acted:false,moved:false,
+          confused:false,trainerCopy:true,learnedSkills });
+        const a = fresh(0,0,6,6,['double','sure-hit']);
+        const d = fresh(1,15,7,6,['counter-double','sure-hit']);
+        const helper = fresh(0,1,7,7,['assist','sure-hit']);
+        b.units = [a,d,helper];
+        await scene.setBattle(b);
+        scene.setAnimSpeed(.40);
+        const positions = new Map(b.units.map(u=>[u.slot,[scene.tokens.get(u.slot).x,scene.tokens.get(u.slot).y]]));
+        const before = new Map(b.units.map(u=>[u.slot,u.hp]));
+        const events = physicalAttack(b,a,d);
+        const hits = events.filter(ev => ev.t === 'hit');
+        const skills = events.filter(ev => ev.t === 'skill').map(ev=>ev.skill);
+        if (hits.length !== 5 || !['double','counter-double','assist'].every(id=>skills.includes(id)))
+          throw new Error('Fixture must use real double, counter-double and assist rules');
+        let frameMovement=false, seenActors=0, actualImpacts=0;
+        const record = () => {
+          for (const [slot,xy] of positions) {
+            const actor=scene.children.getByName('grid-actor:'+slot);
+            const base=scene.tokens.get(slot);
+            if(actor) seenActors++;
+            if ([base,actor].filter(Boolean).some(obj => obj.x !== xy[0] || obj.y !== xy[1])) frameMovement=true;
+          }
+        };
+        scene.events.on('postupdate',record);
+        try {
+          for (const ev of events) await scene.play(ev, () => actualImpacts++);
+          const registered = scene.gridActorOf(a,d);
+          const texture = scene.ready.get(registered);
+          scene.ready.delete(registered);
+          try {
+            await scene.play({ t:'hit',a:a.slot,d:d.slot,dmg:19,morale:0,counter:false }, () => actualImpacts++);
+            await scene.play({ t:'block',a:d.slot,d:a.slot,counter:true }, () => actualImpacts++);
+          } finally { scene.ready.set(registered,texture); }
+          if (frameMovement || !seenActors || actualImpacts !== hits.length + 2 ||
+              scene.hpOf(d.slot) !== before.get(d.slot) - hits.filter(ev=>ev.d===d.slot).reduce((n,ev)=>n+ev.dmg,0) - 19 ||
+              scene.hpOf(a.slot) !== before.get(a.slot) - hits.filter(ev=>ev.d===a.slot).reduce((n,ev)=>n+ev.dmg,0))
+            throw new Error('Combo, blocked hit or missing-art fallback displaced the unit or changed impact count');
+        } finally {
+          scene.events.off('postupdate',record);
+          b.units = initial;
+          await scene.setBattle(b);
+        }
+        checks.push('实际连击/反击连击/协击、格挡及缺图回退：每帧都站在原格，结算只在命中');
+      }
       for (const mode of ['cutin', 'grid']) {
         setPresentation(mode);
         scene.setAnimSpeed(0);

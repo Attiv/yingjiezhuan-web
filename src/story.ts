@@ -1,4 +1,5 @@
 import type { Roster } from './rules/types';
+import type { SkillBooks } from './rules/skills';
 import type { StageOp } from './stage';
 
 /**
@@ -74,6 +75,7 @@ export interface Story {
   roster: Roster; // 跨战斗保留的成长
   party: string[]; // 队伍里的武将 id，顺序即编成顺序
   bag: number[]; // 公共道具库
+  skillBooks?: SkillBooks; // 特殊模式的公共技能书库；旧档没有此字段
   deploy: string[]; // 下一战出征名单
   gold: number;
   /** 可存档步骤的稳定位置，避免重新编译剧本后数组下标变化。 */

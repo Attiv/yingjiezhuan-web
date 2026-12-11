@@ -1,5 +1,6 @@
-import { TB, foes, friendly, inside, moveBudget, moveCost, unitAt } from './core';
+import { TB, foes, friendly, inside, moveBudget, moveCostFor, unitAt } from './core';
 import type { Battle, Unit } from './types';
+import { hasSkill } from './skills';
 
 export interface Field {
   dist: Uint8Array; // 255 = 未到达
@@ -19,14 +20,17 @@ export function hostileAdjacent(b: Battle, u: Unit, x: number, y: number): boole
  * 原版的距离层扫描（不是最短路）：按「当前层」逐行逐列扫格子，向上右下左扩散，
  * 每格只在第一次被碰到时赋值；下一层取本轮新赋值里的最小值，本轮没有新赋值就结束。
  * 所以难易地形混杂时会出现走不满移动力的「受限格」，这是原版行为，照搬不修。
- * 敌军格不可进入；友军格可穿过；除起点外，贴着敌军的格不再向外扩散。
+ * 敌军格通常不可进入；友军格可穿过；除起点外，贴着敌军的格通常不再向外扩散。
+ * 有突击移动只放开沿途阻拦，落脚依然由 canStop 检查。
  */
 export function field(b: Battle, u: Unit, sx: number, sy: number, limit: number, stop = -1, ignoreZoc = false): Field {
   const dist = new Uint8Array(b.w * b.h).fill(255);
   const seed = sy * b.w + sx;
   const order = [seed];
   dist[seed] = 0;
-  if (moveCost(u.cls, b.terrain[seed]) === 255) return { dist, order, stopped: false };
+  const wasSkillTerrain = u.skillTerrainStop?.[0] === sx && u.skillTerrainStop?.[1] === sy && sx === u.x && sy === u.y;
+  if (!wasSkillTerrain && moveCostFor(b, u, b.terrain[seed]) === 255) return { dist, order, stopped: false };
+  const breakthrough = hasSkill(b.combatMode, u, 'breakthrough');
   let level = 0;
   while (level < limit) {
     let changed = false;
@@ -35,17 +39,17 @@ export function field(b: Battle, u: Unit, sx: number, sy: number, limit: number,
       for (let x = 0; x < b.w; x++) {
         const cur = y * b.w + x;
         if (dist[cur] !== level) continue;
-        if (cur !== seed && !ignoreZoc && hostileAdjacent(b, u, x, y)) continue;
+        if (cur !== seed && !ignoreZoc && !breakthrough && hostileAdjacent(b, u, x, y)) continue;
         for (const [dx, dy] of TB.cardinal) {
           const nx = x + dx;
           const ny = y + dy;
           if (!inside(b, nx, ny)) continue;
           const n = ny * b.w + nx;
           if (dist[n] !== 255) continue;
-          const c = moveCost(u.cls, b.terrain[n]);
+          const c = moveCostFor(b, u, b.terrain[n]);
           if (c === 255 || level + c > limit) continue;
           const o = unitAt(b, nx, ny);
-          if (o && foes(o, u)) continue;
+          if (o && !breakthrough && foes(o, u)) continue;
           dist[n] = level + c;
           order.push(n);
           changed = true;
@@ -68,6 +72,7 @@ export function trace(b: Battle, u: Unit, f: Field, from: number, toward: number
   const path = [from];
   let cur = from;
   let left = budget;
+  const breakthrough = hasSkill(b.combatMode, u, 'breakthrough');
   while (cur !== toward) {
     let best = -1;
     let bestD = f.dist[cur];
@@ -79,9 +84,9 @@ export function trace(b: Battle, u: Unit, f: Field, from: number, toward: number
       const ny = y + dy;
       if (!inside(b, nx, ny)) continue;
       const n = ny * b.w + nx;
-      if (n !== toward && hostileAdjacent(b, u, nx, ny)) continue;
+      if (n !== toward && !breakthrough && hostileAdjacent(b, u, nx, ny)) continue;
       if (f.dist[n] >= bestD) continue;
-      const c = moveCost(u.cls, b.terrain[n]);
+      const c = n === toward && u.skillTerrainStop?.[0] === nx && u.skillTerrainStop?.[1] === ny ? 0 : moveCostFor(b, u, b.terrain[n]);
       if (c > left) continue;
       best = n;
       bestD = f.dist[n];
@@ -96,7 +101,7 @@ export function trace(b: Battle, u: Unit, f: Field, from: number, toward: number
 }
 
 /** 部队本回合的可达范围。 */
-export const reachField = (b: Battle, u: Unit) => field(b, u, u.x, u.y, u.confused ? 0 : moveBudget(u));
+export const reachField = (b: Battle, u: Unit) => field(b, u, u.x, u.y, u.confused ? 0 : moveBudget(u, b));
 
 /** 能停下的格子：在范围内，且没有别的部队（自己脚下算）。 */
 export function canStop(b: Battle, u: Unit, f: Field, x: number, y: number): boolean {
@@ -110,7 +115,7 @@ export function route(b: Battle, u: Unit, f: Field, x: number, y: number): [numb
   const from = u.y * b.w + u.x;
   const to = y * b.w + x;
   if (to === from) return [[u.x, u.y]];
-  if (f.dist[to] === 255) return null;
+  if (!canStop(b, u, f, x, y)) return null;
   const t = trace(b, u, f, to, from);
   if (!t.complete) return null;
   return t.path.reverse().map((i) => [i % b.w, Math.floor(i / b.w)] as [number, number]);

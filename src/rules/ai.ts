@@ -123,7 +123,7 @@ export function decide(b: Battle, u: Unit): Decision {
   if (u.confused || u.acted) return { mode, preferred, dest: here, attack: null, strategy: null, field: field(b, u, u.x, u.y, 0) };
   if (preferred !== null && !bySlot(b, preferred)?.on) (preferred = null), (mode = 1);
 
-  const budget = moveBudget(u);
+  const budget = moveBudget(u, b);
   // 影响格：按槽位升序，用「自己的」攻击范围套在每个敌人身上
   const influence: (number | null)[] = new Array(b.w * b.h).fill(null);
   for (const o of [...b.units].sort((p, q) => p.slot - q.slot)) {

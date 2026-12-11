@@ -92,6 +92,17 @@ export async function verifyCombatMode(page) {
       scene.onCancel(); scene.onCancel(); scene.onCancel();
       const mode = window.__yjz.combatMode;
       Object.assign(b, structuredClone(saved.b), { combatMode: mode, terrain: Array(b.w * b.h).fill(0), rng: opts.seed, undo: null });
+      // Tests of the base counter rule also need known non-blocking rolls (48/67).
+      // Separate passive-effects/special-block fixtures assert the actual block path.
+      if (mode === 'special') b.skillBlockRng = 1;
+      // These assertions isolate the two base counter rules. The passive-specific
+      // fixtures cover named specialties, and real campaign units keep their names.
+      for (const u of b.units) {
+        u.name = '规则测试部队 ' + u.slot;
+        u.key = u.name;
+        u.face = 'cls' + u.cls;
+        delete u.learnedSkills;
+      }
       const a = b.units.find(u => u.on && u.mode === 7), d = b.units.find(u => u.on && u.slot >= 15);
       // Keep the level's other units for scripts, but keep fixture cells unoccupied.
       for (const u of b.units) if (u !== a && u !== d && u.y === 5 && (u.x === 5 || u.x === 5 + opts.distance)) u.on = false;

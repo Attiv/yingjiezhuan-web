@@ -1,3 +1,5 @@
+import type { SkillBooks, SkillId } from './skills';
+
 /** 脚本标志：原版流程里的开关，存档原样保存。 */
 export type Flag = string | number | boolean;
 
@@ -30,12 +32,17 @@ export interface Unit {
   target: number | null; // AI 目标部队槽位
   goal: [number, number] | null; // AI 目标格
   items: number[]; // 最多 8 件
+  learnedSkills?: SkillId[]; // 技能书学会的额外被动；正常模式保留但不启用
+  skillAssistRound?: number; // 同仇敌忾上次触发回合
+  skillBodyguardRound?: number; // 护卫上次触发回合
+  skillInsightRound?: number; // 洞察上次触发回合
+  skillTerrainStop?: [number, number]; // 特殊模式进入的原禁行格，切回后允许仅从此格退出
   commander?: boolean; // 敌军主将
   group?: string; // 增援组的名字，开战前不在场
 }
 
 /** 跨战斗保留的成长：按武将 id 记等级、经验和道具（转职还记兵种）。 */
-export type Roster = Record<string, { level: number; exp: number; items: number[]; cls?: number; lead?: number; str?: number; int?: number; trainerCopy?: boolean }>;
+export type Roster = Record<string, { level: number; exp: number; items: number[]; learnedSkills?: SkillId[]; cls?: number; lead?: number; str?: number; int?: number; trainerCopy?: boolean }>;
 
 export type Stage = 'player' | 'ally' | 'enemy' | 'won' | 'lost';
 export type CombatMode = 'normal' | 'special';
@@ -52,12 +59,17 @@ export interface Battle {
   combatMode: CombatMode;
   weather: number; // 原版天气索引 0–5
   rng: number; // 随机数状态
+  skillLootRng?: number; // 与战斗原随机流分离
+  skillCritRng?: number; // 会心随机流，不消耗普通攻击 / 奖励骰
+  skillBlockRng?: number; // 格挡随机流，不消耗原版 / 会心 / 掉落骰
+  skillLootChecked?: number[]; // 本战已判定过掉落的敌方槽位（保存读档不得重掷）
+  skillBookLoot?: SkillBooks; // 当场掉落，胜利后入仓
   gold: number;
   flags: string[]; // 已发生的一次性事件（含旧式触发记录、已捡的宝物、已阵亡的槽位）
   vars: Record<string, Flag>; // 战场脚本标志，战后带回流程
   objective: string; // 当前胜利条件（事件可以改）
   queue: number[]; // 本阶段尚未行动的 AI 槽位
-  undo: { slot: number; x: number; y: number; facingLeft?: boolean } | null; // 已移动未行动部队的原位
+  undo: { slot: number; x: number; y: number; facingLeft?: boolean; skillTerrainStop?: [number, number] } | null; // 已移动未行动部队的原位
   reason: string; // 结束原因
 }
 
@@ -67,6 +79,7 @@ export type Ev =
   | { t: 'stage'; stage: Stage }
   | { t: 'move'; slot: number; path: [number, number][] }
   | { t: 'hit'; a: number; d: number; dmg: number; morale: number; counter: boolean }
+  | { t: 'block'; a: number; d: number; counter: boolean }
   /** 起势：施法者抬手的演出。一次施法只发一条，多个目标共用。 */
   | { t: 'castbegin'; slot: number; id: number }
   | { t: 'cast'; a: number; d: number; id: number; ok: boolean; dmg: number; morale: number }
@@ -76,6 +89,8 @@ export type Ev =
   | { t: 'hp'; slot: number; delta: number }
   | { t: 'confuse'; slot: number; on: boolean }
   | { t: 'retreat'; slot: number }
+  | { t: 'skill'; slot: number; skill: SkillId }
+  | { t: 'skill-book'; slot: number; skill: SkillId }
   | { t: 'spawn'; slots: number[] }
   | { t: 'terrain'; x: number; y: number; code: number }
   | { t: 'objective'; text: string }

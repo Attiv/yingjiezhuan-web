@@ -11,19 +11,27 @@ import { strategyName, strategySpec } from './data/strategies';
 import { DUEL_BGM, TITLE_BGM, battleBgm, isFighting, resultBgm } from './music';
 import { tally } from './result';
 import { StageScript, isSceneMap, mapPoint, fieldPoint, moveDirection, mapSrc, stageOf, registerStoryStage, actorFrame, type StageOp, type Crowd, type StageSnapshot } from './stage';
-import { TRAINER_PASSWORD, clampExp, clampGold, clampLevel, equipBest, giveItem, maxStats, recruitOfficer, syncUnit } from './trainer';
+import { TRAINER_PASSWORD, clampExp, clampGold, clampLevel, editTrainerSkill, equipBest, giveItem, maxStats, recruitOfficer, setTrainerSkillBook, syncUnit, trainerSkillLearner } from './trainer';
 import { TB, atk, attackTargets, bySlot, def, friendly, itemName, knownStrategies, maxHp, maxMp, moveBudget, rangeCells, terrainAt, terrainDef, unitAt, weatherName } from './rules/core';
 import { canStop, reachField } from './rules/move';
+import { MAX_BOOK_STACK, MAX_LEARNED_SKILLS, PASSIVE_SKILLS, SKILL_IDS, activeSkills, blockChance, canLearnSkill, defaultSkillsFor, isSkillId, playerSkillEligible, type SkillId } from './rules/skills';
+import { addSkillBookLoot, readLearnedSkills, readSkillBooks, totalBooks } from './skill-books';
+import { showSkillBooks } from './skill-books-ui';
 import { aiStep, autoPhase, canCommand, castTargets, doAttack, doCast, doCastAll, doDrop, doGive, doItem, doItemAll, doMove, doWait, endPhase, giveTargets, harvest, itemTargets, levelById, levelOf, newBattle, registerLevel, undoMove } from './rules/turn';
 import type { Battle, CombatMode, Ev, Flag, Unit } from './rules/types';
 import { BattleScene, CELL, RES, VIEW_H, VIEW_W, sideOf } from './scene';
+import {
+  BATTLE_UNIT_SCALE_KEY, battleUnitSize, DEFAULT_BATTLE_UNIT_SIZE,
+  BATTLE_ATTACK_RATE_KEY, battleAttackRate, DEFAULT_BATTLE_ATTACK_RATE,
+  BATTLE_HP_PLACEMENT_KEY, battleHpPlacement, DEFAULT_BATTLE_HP_PLACEMENT,
+} from './battle-display';
 import { checkScript, currentStep, nextStep, restoreStoryPosition, startStory, testFlag, type Shown, type Story, type StoryApi, type Step } from './story';
 import { initScript, scriptLabel, toggleScript } from './zh';
 import { compileStory } from './story-source';
 import { makeSaveArchive, parseSaveArchive } from './save-archive';
 import { decryptSaveText, encryptSaveText, EncryptedSaveStorage, isEncryptedSaveText } from './save-crypto';
 import { isSupportOpen, openSupport } from './support';
-import { requestWebDav, webDavArchiveUrl } from './webdav';
+import { forgetWebDavCredential, requestWebDav, webDavArchiveUrl, webDavCredentialState } from './webdav';
 
 declare global {
   interface Window { AndroidOrientation?: { setOrientation(orientation: 'landscape' | 'portrait'): void } }
@@ -52,6 +60,14 @@ const readCombatMode = (): CombatMode => {
   } catch { return 'normal'; }
 };
 let combatMode = readCombatMode();
+let preferredBattleUnitSize = DEFAULT_BATTLE_UNIT_SIZE;
+let preferredBattleAttackRate = DEFAULT_BATTLE_ATTACK_RATE;
+let preferredBattleHpPlacement = DEFAULT_BATTLE_HP_PLACEMENT;
+try {
+  preferredBattleUnitSize = battleUnitSize(localStorage.getItem(BATTLE_UNIT_SCALE_KEY));
+  preferredBattleAttackRate = battleAttackRate(localStorage.getItem(BATTLE_ATTACK_RATE_KEY));
+  preferredBattleHpPlacement = battleHpPlacement(localStorage.getItem(BATTLE_HP_PLACEMENT_KEY));
+} catch { /* 无法读存储时用默认值 */ }
 const readAnimSpeed = () => {
   const raw = localStorage.getItem(ANIM_SPEED_KEY);
   if (raw === null) return 2; // 没设过就是标准；Number(null) 是 0，别落到「瞬时」档
@@ -97,6 +113,8 @@ const params = new URLSearchParams(location.search);
 const $ = (id: string) => document.getElementById(id)!;
 const moreDialog = $('more') as HTMLDialogElement;
 const modePicker = $('mode-picker') as HTMLDialogElement;
+const skillBooksDialog = $('skill-books') as HTMLDialogElement;
+const unitSkillDialog = $('unit-skill') as HTMLDialogElement;
 $('stage').addEventListener('dragstart', (e) => e.preventDefault());
 const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 /** 头像路径；杂兵没有武将头像（face 是 clsN），用一张通用像。 */
@@ -109,6 +127,8 @@ let scene: BattleScene;
 let mode: 'idle' | 'unit' | 'menu' | 'target' | 'busy' | 'over' = 'busy';
 let sel: Unit | null = null;
 let shown: Unit | null = null;
+/** Explicit map clicks pin this inspector until another click, cancel or an order. */
+let inspected: Unit | null = null;
 let pick: { targets: Unit[]; run: (t: Unit) => Ev[] } | null = null;
 let answer: ((i: number) => void) | null = null; // 对话框等待中的回调
 let onEsc = 0; // 按 Esc 时回答的选项序号；-1 = 必须自己选
@@ -221,7 +241,70 @@ const hpBar = (hp: number, max: number) => combatMode === 'special'
   ? ''
   : `<span class="bar hp"><i style="width:${Math.round((100 * hp) / max)}%"></i></span>`;
 
+function passiveDetails(current: CombatMode, unit: Parameters<typeof activeSkills>[1]) {
+  if (current !== 'special') return '';
+  const innate = defaultSkillsFor(unit), learned = readLearnedSkills(unit.learnedSkills);
+  const known = [...new Set([...innate, ...learned])];
+  const live = activeSkills(current, unit);
+  return known.length ? `<details class="unit-skills"><summary>被动技能：${known.map((id) => esc(PASSIVE_SKILLS[id].name)).join('、')}</summary><ul>` +
+    known.map((id) => {
+      const spec = PASSIVE_SKILLS[id];
+      return `<li><b>${esc(spec.name)}</b><span>${innate.includes(id) ? '天赋' : '研习'}${spec.playerOnly ? ' · 我军限定' : ''}${live.includes(id) ? '' : ' · 当前不可发动'} · ${esc(spec.description)}</span></li>`;
+    }).join('') + '</ul></details>' : '';
+}
+function battleSkillInfo(unit: Unit) {
+  const innate = defaultSkillsFor(unit);
+  const known = [...new Set([...innate, ...readLearnedSkills(unit.learnedSkills)])];
+  return { innate, known, active: activeSkills(b.combatMode, unit) };
+}
+
+function battleSkillButtons(u: Unit) {
+  if (b.combatMode !== 'special') return '';
+  const { innate, known } = battleSkillInfo(u);
+  const rule = u.confused ? '混乱中不能格挡' : '由统率决定，必中可绕过格挡';
+  const head = `<h3><span>被动技能</span><span class="unit-block" title="${rule}">格挡 ${blockChance(u.lead, u.confused)}%</span></h3>`;
+  if (!known.length) return `<div class="unit-skill-actions no-passives">${head}<p class="unit-skill-empty">这支部队没有被动技能</p></div>`;
+  return `<div class="unit-skill-actions">${head}<div class="unit-skill-items">` +
+    known.map((id) => {
+      const label = innate.includes(id) ? '天赋' : '已学';
+      return `<button type="button" class="btn unit-skill-button" data-unit-skill="${id}" aria-haspopup="dialog" aria-controls="unit-skill">` +
+        `<b>${esc(PASSIVE_SKILLS[id].name)}</b><small class="${innate.includes(id) ? 'innate' : 'learned'}">${label}</small><i aria-hidden="true">›</i></button>`;
+    }).join('') + '</div></div>';
+}
+
+let unitSkillSource: { slot: number; id: SkillId } | undefined;
+$('unit').addEventListener('click', (event) => {
+  const button = (event.target as Element).closest<HTMLButtonElement>('[data-unit-skill]');
+  const id = button?.dataset.unitSkill;
+  if (!button || !isSkillId(id) || !shown || b.combatMode !== 'special' || !$('screen').hidden ||
+      mode === 'busy' || mode === 'over' || answer || unitSkillDialog.open || trainerOpen || gateOpen) return;
+  const { innate, known, active } = battleSkillInfo(shown);
+  if (!known.includes(id)) return;
+  const spec = PASSIVE_SKILLS[id];
+  unitSkillSource = { slot: shown.slot, id };
+  $('unit-skill-owner').textContent = `${shown.name} · ${SIDE[sideOf(shown)][1]}`;
+  $('unit-skill-name').textContent = spec.name;
+  $('unit-skill-description').textContent = spec.description;
+  $('unit-skill-labels').innerHTML = `<span class="skill-tag">${innate.includes(id) ? '天赋' : '已学'}</span>` +
+    (spec.playerOnly ? '<span class="skill-tag skill-scope">我军限定</span>' : '') +
+    (active.includes(id) ? '<span class="skill-tag">被动</span>' : '<span class="skill-tag skill-inactive">当前不可发动</span>');
+  unitSkillDialog.showModal();
+});
+unitSkillDialog.addEventListener('click', (event) => {
+  if (event.target !== unitSkillDialog) return;
+  const { left, right, top, bottom } = unitSkillDialog.getBoundingClientRect();
+  if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) unitSkillDialog.close();
+});
+unitSkillDialog.addEventListener('close', () => {
+  const origin = unitSkillSource;
+  unitSkillSource = undefined;
+  if ($('screen').hidden && origin && shown?.slot === origin.slot) {
+    ($('unit').querySelector<HTMLElement>(`[data-unit-skill="${origin.id}"]`) ?? $('unit')).focus({ preventScroll: true });
+  }
+});
+
 function renderUnit(u: Unit | null = shown) {
+  const resetScroll = shown !== u;
   shown = u;
   if (!u) return void ($('unit').innerHTML = '<p class="empty">把光标移到部队上查看状态。</p>');
   const [cls, label] = SIDE[sideOf(u)];
@@ -235,15 +318,17 @@ function renderUnit(u: Unit | null = shown) {
     u.items.filter(isEquipment).length ? `装备：${u.items.filter(isEquipment).map(itemEffect).join('、')}` : '',
     knownStrategies(u).length ? `策略：${knownStrategies(u).map(strategyName).join('、')}` : '',
   ].filter(Boolean);
+  const skills = battleSkillButtons(u);
   $('unit').innerHTML =
     `<div class="head"><div class="face" style="${faceStyle(u.face)}"></div><div>` +
-    `<h2 class="side-${cls}">${esc(u.name)}</h2><div>${label}　${TB.classNames[u.cls]}</div><div>等级 ${u.level}　经验 ${u.exp}</div></div></div>` +
+    `<h2 class="side-${cls}">${esc(u.name)}</h2><div>${label}　${TB.classNames[u.cls]}</div><div>等级 ${u.level}　经验 ${u.exp}</div></div></div>` + skills +
     `<dl><dt>兵力</dt><dd>${hpBar(u.hp, max)}${u.hp}/${max}</dd>` +
     `<dt>士气</dt><dd>${bar('', u.morale, 100)}${u.morale}</dd>` +
     `<dt>策略值</dt><dd>${bar('mp', u.mp, mpMax)}${u.mp}/${mpMax}</dd></dl>` +
-    `<div class="stats"><div><span>攻击</span>${atk(u)}</div><div><span>防御</span>${def(u)}</div><div><span>移动</span>${moveBudget(u)}</div>` +
+    `<div class="stats"><div><span>攻击</span>${atk(u)}</div><div><span>防御</span>${def(u)}</div><div><span>移动</span>${moveBudget(u, b)}</div>` +
     `<div><span>武力</span>${u.str}</div><div><span>智力</span>${u.int}</div><div><span>统御</span>${u.lead}</div></div>` +
     notes.map((n) => `<p class="note">${esc(n)}</p>`).join('');
+  if (resetScroll) $('unit').scrollTop = 0;
 }
 
 let shownTerrain: number | undefined;
@@ -290,6 +375,7 @@ function describe(ev: Ev): string {
     case 'round': return `—— 第 ${ev.round} 回合，${weatherName(ev.weather)} ——`;
     case 'stage': return ev.stage === 'ally' ? '友军行动。' : ev.stage === 'enemy' ? '敌军行动。' : '';
     case 'hit': return `${name(ev.a)}${ev.counter ? '反击' : '攻击'}${name(ev.d)}：兵力 -${ev.dmg}${ev.morale ? `，士气 -${ev.morale}` : ''}`;
+    case 'block': return `${name(ev.d)}格挡了${name(ev.a)}的${ev.counter ? '反击' : '攻击'}。`;
     case 'cast': return ev.ok
       ? `${name(ev.a)}使出「${strategyName(ev.id)}」：${name(ev.d)}兵力 -${ev.dmg}`
       : `${name(ev.a)}的「${strategyName(ev.id)}」被${name(ev.d)}识破`;
@@ -305,6 +391,8 @@ function describe(ev: Ev): string {
     case 'spawn': return `${spawnTitle(ev)}赶到！`;
     case 'objective': return `胜利条件：${ev.text}`;
     case 'gain': return `${name(ev.slot)}${ev.text}`;
+    case 'skill': return `${name(ev.slot)}触发「${PASSIVE_SKILLS[ev.skill].name}」。`;
+    case 'skill-book': return `缴获技能书「${PASSIVE_SKILLS[ev.skill].name}」，获胜后入库。`;
     case 'give': return `${name(ev.a)}把「${itemName(ev.item)}」交给${name(ev.d)}。`;
     case 'drop': return `${name(ev.slot)}丢掉了「${itemName(ev.item)}」。`;
     case 'end': return ev.text;
@@ -323,7 +411,11 @@ async function present(evs: Ev[]) {
     if (ev.t === 'round' || ev.t === 'stage') renderTurn();
     if (ev.t === 'drama') await playScene(ev.scene);
     else if (ev.t === 'talk') await talk(ev.who, ev.text);
-    else if (ev.t === 'spawn') await banner(spawnTitle(ev));
+    else if (ev.t === 'spawn') {
+      if (b.combatMode === 'special') await Promise.all([scene.play(ev), banner(spawnTitle(ev))]);
+      else await banner(spawnTitle(ev));
+    }
+    else if (ev.t === 'skill-book') await banner(`缴获技能书・${PASSIVE_SKILLS[ev.skill].name}`);
     else if (ev.t === 'hit' && scene.speed && b.combatMode === 'normal') await clash(ev);
     else await scene.play(ev);
   }
@@ -432,11 +524,11 @@ async function playDuel(aId: string, bId: string, acts: DuelAct[]) {
   const [aKey, bKey] = [DUEL_SHEETS.has(aId) ? aId : 'left', DUEL_SHEETS.has(bId) ? bId : 'right'];
   const [ia, ib] = await Promise.all([duelImage(aKey), duelImage(bKey)]);
   const terrain = DUEL_TERRAIN[terrainAt(b, Math.floor(b.w / 2), Math.floor(b.h / 2))] ?? 'plain';
-  el.innerHTML = `<div class="terrain" style="background-image:url(/assets/duel/terrain_${terrain}.png)"></div>` +
+  el.innerHTML = `<div class="terrain" style="background-image:url(/assets/duel/terrain_${terrain}.png)"></div><div class="duel-arena">` +
     `<canvas class="left" width="${DFRAME * DSCALE}" height="${DFRAME * DSCALE}"></canvas>` +
     `<canvas class="right" width="${DFRAME * DSCALE}" height="${DFRAME * DSCALE}"></canvas>` +
     `<div class="versus"><b>${esc(bySlot(b, 0) ? nameOf(aId) : aId)}</b><em>單騎決鬥</em><b>${esc(nameOf(bId))}</b></div>` +
-    '<div class="spark"></div>';
+    '<div class="spark"></div></div>';
   el.hidden = false;
   const ctx = (sel: string) => (el.querySelector(sel) as HTMLCanvasElement).getContext('2d')!;
   const [ca, cb] = [ctx('.left'), ctx('.right')];
@@ -534,14 +626,27 @@ let storyCamera = { x: 0, y: 0 };
 const storyPoint = (p: { x: number; y: number }) => stageScript.map === 'field' ? fieldPoint(p.x, p.y) : mapPoint(p.x, p.y);
 const storyPause = (ms: number) => new Promise<void>((r) => setTimeout(r, autoTalk ? 0 : ms * ANIM_SPEEDS[animSpeedIndex].v));
 
+// 原版剧情镜头的下方 80 舞台像素属于对白带。保留 640×400 的旧世界镜头，
+// 增大的窗口只增加剧情视野，不重解旧存档里的地图镜头坐标。
+function storyViewSize() {
+  const surface = $('screen');
+  return { width: surface.clientWidth, height: Math.max(1, surface.clientHeight - 80) };
+}
+function frameStoryCamera(x: number, y: number) {
+  const surface = $('screen');
+  const viewport = storyViewSize();
+  const routes = stageScript.info?.routes;
+  const w = (routes?.[0]?.length ?? 48) * 40, h = (routes?.length ?? 48) * 40;
+  storyCamera = { x: Math.max(0, Math.min(w - viewport.width, x)),
+    y: Math.max(0, Math.min(h - viewport.height, y)) };
+  const world = surface.querySelector<HTMLElement>('.story-world');
+  if (world) world.style.transform = `translate(${-storyCamera.x}px, ${-storyCamera.y}px)`;
+}
 function followStory(p?: Crowd) {
   if (stageScript.map !== 'field' || !p) return;
   const at = storyPoint(p);
-  const routes = stageScript.info?.routes;
-  const w = (routes?.[0]?.length ?? 48) * 40, h = (routes?.length ?? 48) * 40;
-  storyCamera = { x: Math.max(0, Math.min(w - 640, at.left - 320)), y: Math.max(0, Math.min(h - 400, at.top - 200)) };
-  const world = $('screen').querySelector<HTMLElement>('.story-world');
-  if (world) world.style.transform = `translate(${-storyCamera.x}px, ${-storyCamera.y}px)`;
+  const viewport = storyViewSize();
+  frameStoryCamera(at.left - viewport.width / 2, at.top - viewport.height / 2);
 }
 
 /** 动作串行执行；下一句和 remove 必须等可见的逐格行走完成。 */
@@ -1032,6 +1137,11 @@ function afterBattle() {
   if (won) {
     Object.assign(story.roster, harvest(b));
     story.gold += b.gold;
+    const loot = b.skillBookLoot;
+    if (loot) {
+      delete b.skillBookLoot;
+      addSkillBookLoot(story, loot); // Switching to normal never erases books already earned.
+    }
   }
   for (const [k, v] of Object.entries(b.vars)) if (!k.startsWith('__')) story.flags[k] = v as Flag;
   story.flags[`${b.level}.${won ? 'won' : 'lost'}`] = true;
@@ -1100,8 +1210,11 @@ function camp(step: Extract<Shown, { t: 'camp' }>, returnToRoom = false, shopOnl
       `<div><span>等級</span>${r.level}</div><div><span>兵種</span>${esc(TB.classNames[cls])}</div>` +
       `<div><span>經驗</span>${r.exp}/100</div><div><span>兵力</span>${maxHp(cls, r.level)}</div>` +
       `<div><span>策略</span><i title="${esc(strs.map(strategyName).join('、'))}">${strs.length} 條</i></div>` +
-      `<div><span>裝備</span>${equips.length ? esc(equips.join('、')) : '—'}</div></div>`;
+      `<div><span>裝備</span>${equips.length ? esc(equips.join('、')) : '—'}</div></div>` +
+      passiveDetails(combatMode, { key: pick, name: o.name, face: o.face, cls, learnedSkills: r.learnedSkills, isPlayer: true });
   };
+  const skillBookEntry = () => combatMode === 'special'
+    ? `<div class="camp-skillbooks"><button class="btn" data-go="skill-books" aria-haspopup="dialog" aria-controls="skill-books">技能书</button><span>购买 · 研习｜库存 ${totalBooks(story.skillBooks)} 本</span></div>` : '';
   const shop = step.shop.map((id) => `<div class="buy"><span>${esc(itemName(id))}<em>${esc(itemEffect(id))}</em></span>` +
     `<button class="btn" data-buy="${id}"${story.gold < (priceOf(id) ?? 100) ? ' disabled' : ''}>${priceOf(id) ?? 100} 金</button></div>`).join('');
   const render = () => {
@@ -1113,7 +1226,7 @@ function camp(step: Extract<Shown, { t: 'camp' }>, returnToRoom = false, shopOnl
       `<p class="sub">軍資 ${story.gold} 金${shopOnly ? '' : `　出征 ${story.deploy.length}/${max} 名`}</p>` +
       `<div class="camp-cols"><section><h2>${shopOnly ? '武將' : '編成'}</h2>${rows()}</section>` +
       `<section><h2>道具・${esc(officers[pick]?.name ?? '')}</h2><div class="items">${carried()}</div><h2>包袱</h2><div class="items">${bag()}</div>` +
-      `${info()}<h2>商店</h2>${shop}</section></div>` +
+      `${info()}<h2>商店</h2>${skillBookEntry()}${shop}</section></div>` +
       `<div class="row end"><button class="btn" data-go="camp-save">存檔</button>` +
       `<button class="btn" data-go="camp-go"${story.deploy.length || returnToRoom ? '' : ' disabled'}>${returnToRoom ? '返回' : '出陣'}</button></div>`;
     el.hidden = false;
@@ -1133,6 +1246,29 @@ function camp(step: Extract<Shown, { t: 'camp' }>, returnToRoom = false, shopOnl
       const drop = t.closest<HTMLElement>('[data-drop]')?.dataset.drop;
       const up = t.closest<HTMLElement>('[data-up]')?.dataset.up;
       const go = t.closest<HTMLElement>('[data-go]')?.dataset.go;
+      // Native details toggles need to keep their own DOM; only actions that change camp state repaint.
+      if (pickId === undefined && toggle === undefined && buy === undefined && bagId === undefined &&
+          drop === undefined && up === undefined && go === undefined) return;
+      if (go === 'skill-books') {
+        if (combatMode !== 'special') return;
+        const campStory = story;
+        showSkillBooks(skillBooksDialog, {
+          story, preferred: pick,
+          members: party.map((id) => {
+            const o = officers[id], r = rosterOf(id);
+            return { id, key: id, name: o.name, face: o.face, cls: r.cls ?? o.cls, isPlayer: true,
+              lead: r.lead ?? o.lead, str: r.str ?? o.str, int: r.int ?? o.int,
+              learnedSkills: [...(r.learnedSkills ?? [])] };
+          }),
+          active: () => combatMode === 'special' && story === campStory && !el.hidden && !!el.querySelector('.camp'),
+          refresh: (changed) => {
+            if (story !== campStory || el.hidden || !el.querySelector('.camp')) return;
+            if (changed) render();
+            el.querySelector<HTMLElement>('[data-go="skill-books"]')?.focus({ preventScroll: true });
+          },
+        });
+        return;
+      }
       if (pickId) pick = pickId;
       if (toggle) {
         const out = story.deploy.includes(toggle);
@@ -1183,6 +1319,7 @@ function camp(step: Extract<Shown, { t: 'camp' }>, returnToRoom = false, shopOnl
 
 // ---------------------------------------------------------------- 指令菜单 ----
 interface Item { label: string; on?: () => void }
+let menuAnchor: Unit | undefined;
 function openMenu(items: Item[], u: Unit, wide = false) {
   const el = $('menu');
   el.className = wide ? 'list' : '';
@@ -1196,15 +1333,21 @@ function openMenu(items: Item[], u: Unit, wide = false) {
     return btn;
   }));
   el.hidden = false;
+  menuAnchor = u;
+  anchorBattleMenu();
+  (el.querySelector('button:not(:disabled)') as HTMLElement | null)?.focus();
+}
+function anchorBattleMenu() {
+  const el = $('menu'), u = menuAnchor;
+  if (el.hidden || !u || !scene) return;
   const cam = scene.cameras.main;
   const w = el.offsetWidth;
   const cell = CELL / RES * mapScale; // 菜单贴着缩放后的部队，放不下就放左侧。
   const left = (u.x * CELL - cam.scrollX) / RES * mapScale + cell + 2;
   el.style.left = `${Math.max(8, Math.min(viewW - w - 8, left + w > viewW ? left - cell - w - 4 : left))}px`;
   el.style.top = `${Math.max(0, Math.min(viewH - el.offsetHeight, (u.y * CELL - cam.scrollY) / RES * mapScale))}px`;
-  (el.querySelector('button:not(:disabled)') as HTMLElement | null)?.focus();
 }
-const closeMenu = () => ($('menu').hidden = true);
+const closeMenu = () => { menuAnchor = undefined; $('menu').hidden = true; };
 $('menu').addEventListener('keydown', (e) => {
   if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
   const btns = [...$('menu').querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
@@ -1239,7 +1382,7 @@ function threatCells(u: Unit, move: [number, number][]): [number, number][] {
 }
 
 function deselect() {
-  sel = null;
+  inspected = sel = null;
   pick = null;
   mode = 'idle';
   closeMenu();
@@ -1249,7 +1392,7 @@ function deselect() {
 let rangeHint = false; // 每场战斗第一次选人时说明一次蓝橙两片格子的含义
 function select(u: Unit) {
   playSfx('cursor', 0.6);
-  sel = u;
+  inspected = sel = u;
   pick = null;
   mode = 'unit';
   closeMenu();
@@ -1322,7 +1465,7 @@ function aim(targets: Unit[], kind: 'attack' | 'aid', run: (t: Unit) => Ev[], hi
 
 async function act(evs: Ev[]) {
   mode = 'busy';
-  sel = null;
+  inspected = sel = null;
   pick = null;
   closeMenu();
   scene.unmark();
@@ -1393,6 +1536,7 @@ async function onCell(x: number, y: number) {
   // 不能下令的部队也可查看移动与攻击覆盖，方便判断敌军威胁。
   playSfx('cursor', 0.5);
   deselect();
+  inspected = t;
   const move = reachCells(t);
   scene.mark(move, 'move', { cells: threatCells(t, move), kind: 'attack' });
   renderUnit(t);
@@ -1416,6 +1560,10 @@ function validSave(d: SaveData | null | undefined): SaveData | null {
   if (!st || st.script !== CAMPAIGN.id || !Array.isArray(st.party)) return null;
   const bt = d?.battle;
   if (!restoreStoryPosition(CAMPAIGN, st, bt?.level)) return null;
+  if (st.skillBooks !== undefined) st.skillBooks = readSkillBooks(st.skillBooks);
+  for (const r of Object.values(st.roster ?? {})) {
+    if (r?.learnedSkills !== undefined) r.learnedSkills = readLearnedSkills(r.learnedSkills);
+  }
   const position = CAMPAIGN.steps[st.pc];
   if (!bt) return d!;
   const step = position;
@@ -1425,6 +1573,30 @@ function validSave(d: SaveData | null | undefined): SaveData | null {
   const ok = step?.t === 'battle' && step.level === bt.level && lvOf(bt.level) &&
     Array.isArray(bt.units) && Array.isArray(bt.terrain) && bt.terrain.length === bt.w * bt.h &&
     typeof bt.rng === 'number' && bt.stage === 'player' && !!bt.vars;
+  if (ok) {
+    if (bt.skillBookLoot !== undefined) bt.skillBookLoot = readSkillBooks(bt.skillBookLoot);
+    for (const field of ['skillLootRng', 'skillCritRng', 'skillBlockRng'] as const) {
+      const seed = bt[field];
+      if (seed !== undefined && (!Number.isSafeInteger(seed) || seed < 0 || seed > 0xffffffff)) delete bt[field];
+    }
+    if (bt.skillLootChecked !== undefined) {
+      if (!Array.isArray(bt.skillLootChecked)) delete bt.skillLootChecked;
+      else bt.skillLootChecked = [...new Set(bt.skillLootChecked.filter((n) => Number.isInteger(n) && n >= 15 && n <= 44))];
+    }
+    const validSkillStop = (v: unknown) => Array.isArray(v) && v.length === 2 &&
+      v.every(Number.isInteger) && v[0] >= 0 && v[0] < bt.w && v[1] >= 0 && v[1] < bt.h;
+    for (const u of bt.units) {
+      if (!u) continue;
+      if (u.learnedSkills !== undefined) u.learnedSkills = readLearnedSkills(u.learnedSkills)
+        .filter((id) => !PASSIVE_SKILLS[id].playerOnly || playerSkillEligible(u));
+      for (const field of ['skillAssistRound', 'skillBodyguardRound', 'skillInsightRound'] as const) {
+        const when = u[field];
+        if (when !== undefined && (!Number.isInteger(when) || when < 1 || when > bt.round)) delete u[field];
+      }
+      if (u.skillTerrainStop !== undefined && !validSkillStop(u.skillTerrainStop)) delete u.skillTerrainStop;
+    }
+    if (bt.undo?.skillTerrainStop !== undefined && !validSkillStop(bt.undo.skillTerrainStop)) delete bt.undo.skillTerrainStop;
+  }
   return ok ? d! : null;
 }
 
@@ -1742,6 +1914,24 @@ function openSaveList(use: 'save' | 'load') {
   renderSaveList();
 }
 
+const battleUnitSizeControl = $('battle-unit-size') as HTMLSelectElement;
+const battleAttackRateControl = $('battle-attack-rate') as HTMLSelectElement;
+const battleHpPlacementControl = $('battle-hp-placement') as HTMLSelectElement;
+battleAttackRateControl.addEventListener('change', () => {
+  preferredBattleAttackRate = battleAttackRate(battleAttackRateControl.value);
+  try { localStorage.setItem(BATTLE_ATTACK_RATE_KEY, String(preferredBattleAttackRate)); } catch { /* 本次仍生效 */ }
+  scene?.setBattleAttackRate(preferredBattleAttackRate);
+});
+battleHpPlacementControl.addEventListener('change', () => {
+  preferredBattleHpPlacement = battleHpPlacement(battleHpPlacementControl.value);
+  try { localStorage.setItem(BATTLE_HP_PLACEMENT_KEY, preferredBattleHpPlacement); } catch { /* 本次仍生效 */ }
+  scene?.setBattleHpPlacement(preferredBattleHpPlacement);
+});
+battleUnitSizeControl.addEventListener('change', () => {
+  preferredBattleUnitSize = battleUnitSize(battleUnitSizeControl.value);
+  try { localStorage.setItem(BATTLE_UNIT_SCALE_KEY, String(preferredBattleUnitSize)); } catch { /* 本次仍生效 */ }
+  scene?.setBattleUnitSize(preferredBattleUnitSize);
+});
 const webDavSettingsKey = `yjz.webdav.${CAMPAIGN.id}`;
 const webDavDirectory = $('webdav-url') as HTMLInputElement;
 const webDavUsername = $('webdav-username') as HTMLInputElement;
@@ -1750,6 +1940,11 @@ const webDavUpload = $('webdav-upload') as HTMLButtonElement;
 const webDavDownload = $('webdav-download') as HTMLButtonElement;
 const webDavStatus = $('more-status');
 const webDavPath = $('webdav-path');
+const webDavRemember = $('webdav-remember') as HTMLInputElement;
+const webDavForget = $('webdav-forget') as HTMLButtonElement;
+const webDavCredentialNote = $('webdav-credential-note');
+let webDavSaved = false;
+let webDavCredentialEpoch = 0;
 let webDavUploadArmed = false;
 let pendingWebDavArchive: string | null = null;
 let webDavBusy = false;
@@ -1769,10 +1964,41 @@ function resetWebDavConfirmation() {
 function syncWebDavButtons() {
   webDavUpload.disabled = webDavBusy || !hasSaves();
   webDavDownload.disabled = webDavBusy;
+  for (const input of [webDavDirectory, webDavUsername, webDavPassword, webDavRemember, webDavForget]) {
+    input.disabled = webDavBusy;
+  }
 }
 function rememberWebDavSettings() {
   try { localStorage.setItem(webDavSettingsKey, JSON.stringify({ url: webDavDirectory.value, username: webDavUsername.value })); }
   catch { /* 同步设置只是偏好，不能因浏览器存储不可用而阻止请求。 */ }
+}
+async function refreshWebDavCredential(reset = false): Promise<void> {
+  const epoch = ++webDavCredentialEpoch;
+  if (reset) {
+    webDavSaved = false;
+    webDavRemember.checked = false;
+    webDavForget.hidden = true;
+    $('webdav-remember-box').hidden = true;
+    webDavCredentialNote.textContent = '';
+  }
+  const username = webDavUsername.value.trim();
+  let url = '';
+  try { url = webDavArchiveUrl(webDavDirectory.value.trim(), CAMPAIGN.id); } catch { /* Show capability without a saved account. */ }
+  const state = await webDavCredentialState(url && username && !username.includes(':') ? url : '', username)
+    .catch(() => ({ storage: 'none' as const, saved: false }));
+  if (epoch !== webDavCredentialEpoch || !moreDialog.open) return;
+  const enabled = state.storage !== 'none';
+  const canCheck = enabled && !!url && !!username && !username.includes(':');
+  $('webdav-remember-box').hidden = !canCheck;
+  $('webdav-remember-label').textContent = state.storage === 'session' ? '在当前标签页暂记密码' : '在这台设备记住密码';
+  webDavSaved = canCheck && state.saved;
+  if (webDavSaved) webDavRemember.checked = true;
+  webDavForget.hidden = !webDavSaved;
+  webDavCredentialNote.textContent = state.storage === 'session'
+    ? webDavSaved ? '此标签页已暂记，密码留空即可。刷新或关闭标签页会清除。' : '网页版只能在此标签页暂记，刷新或关闭后需重新输入。'
+    : state.storage === 'native'
+      ? webDavSaved ? '已记住此目录和账号的密码，密码留空即可。修改时输入新密码，再同步一次。' : '勾选后，成功同步才会把密码保存在这台设备。'
+      : '当前版本不能记住密码，只在这次窗口打开期间使用。';
 }
 function webDavError(error: unknown): string {
   const message = error instanceof Error ? error.message : '未知错误。';
@@ -1782,6 +2008,10 @@ function webDavError(error: unknown): string {
 }
 
 function openMore() {
+  battleUnitSizeControl.value = String(preferredBattleUnitSize);
+  battleAttackRateControl.value = String(preferredBattleAttackRate);
+  battleHpPlacementControl.value = preferredBattleHpPlacement;
+  moreDialog.classList.toggle('more-live-battle', $('screen').hidden === true);
   try {
     const saved = JSON.parse(localStorage.getItem(webDavSettingsKey) ?? '{}') as { url?: unknown; username?: unknown };
     webDavDirectory.value = typeof saved.url === 'string' ? saved.url : '';
@@ -1793,15 +2023,18 @@ function openMore() {
   updateWebDavPath();
   syncWebDavButtons();
   if (!moreDialog.open) moreDialog.showModal();
+  void refreshWebDavCredential(true);
 }
 
 function readWebDavForm() {
   const url = webDavArchiveUrl(webDavDirectory.value.trim(), CAMPAIGN.id);
   const username = webDavUsername.value.trim();
   const password = webDavPassword.value;
-  if (!!username !== !!password || username.includes(':')) throw new Error('用户名和密码需同时填写，且用户名不能包含冒号。');
+  if (username.includes(':') || (!username && password) || (username && !password && !webDavSaved)) {
+    throw new Error('请填写用户名和密码；已记住的密码可留空，用户名不能包含冒号。');
+  }
   rememberWebDavSettings();
-  return { url, username, password };
+  return { url, username, password, remember: !$('webdav-remember-box').hidden && webDavRemember.checked };
 }
 
 async function uploadWebDavArchive() {
@@ -1814,8 +2047,12 @@ async function uploadWebDavArchive() {
     const list = readSaveList();
     const archive = makeSaveArchive(CAMPAIGN.id, { slots: list.slots, last: list.last, auto: readAutoSave() });
     const encrypted = await encryptSaveText(archive);
-    await requestWebDav('PUT', config.url, config.username, config.password, encrypted);
-    webDavStatus.textContent = '已上传；云端同名存档已覆盖。';
+    let warning = '';
+    await requestWebDav('PUT', config.url, config.username, config.password, encrypted,
+      { remember: config.remember, onWarning: message => { warning = message; } });
+    await refreshWebDavCredential();
+    if (webDavSaved && config.remember && !warning) webDavPassword.value = '';
+    webDavStatus.textContent = '已上传；云端同名存档已覆盖。' + warning;
   } catch (error) { webDavStatus.textContent = webDavError(error); }
   finally { webDavBusy = false; syncWebDavButtons(); }
 }
@@ -1850,12 +2087,16 @@ webDavDownload.addEventListener('click', async () => {
     webDavBusy = true;
     syncWebDavButtons();
     webDavStatus.textContent = '正在下载…';
-    const encrypted = await requestWebDav('GET', config.url, config.username, config.password);
+    let warning = '';
+    const encrypted = await requestWebDav('GET', config.url, config.username, config.password, '',
+      { remember: config.remember, onWarning: message => { warning = message; } });
+    await refreshWebDavCredential();
+    if (webDavSaved && config.remember && !warning) webDavPassword.value = '';
     if (!isEncryptedSaveText(encrypted)) throw new Error('云端文件不是受支持的加密存档。');
-    if (hasSaves()) {
+    if (hasSaves() || warning) {
       pendingWebDavArchive = encrypted;
       webDavDownload.textContent = '确认覆盖并导入';
-      webDavStatus.textContent = '云端存档已取得；确认后会替换本机全部手动档和自动档。';
+      webDavStatus.textContent = '云端存档已取得；确认后会替换本机全部手动档和自动档。' + warning;
       return;
     }
     moreDialog.close();
@@ -1870,14 +2111,35 @@ for (const input of [webDavDirectory, webDavUsername, webDavPassword]) {
     webDavStatus.textContent = '';
     updateWebDavPath();
     syncWebDavButtons();
-    if (input !== webDavPassword) rememberWebDavSettings();
+    if (input !== webDavPassword) {
+      // Never submit a typed password from the previous endpoint/account.
+      webDavPassword.value = '';
+      rememberWebDavSettings();
+      void refreshWebDavCredential(true);
+    }
   });
 }
+webDavRemember.addEventListener('change', resetWebDavConfirmation);
+webDavForget.addEventListener('click', async () => {
+  if (webDavBusy || !webDavSaved) return;
+  resetWebDavConfirmation();
+  webDavBusy = true;
+  syncWebDavButtons();
+  try {
+    const url = webDavArchiveUrl(webDavDirectory.value.trim(), CAMPAIGN.id);
+    if (!await forgetWebDavCredential(url, webDavUsername.value.trim())) throw new Error('暂时无法清除密码，请重试。');
+    webDavPassword.value = '';
+    await refreshWebDavCredential(true);
+    webDavStatus.textContent = '已清除此目录和账号的密码，地址和存档仍保留。';
+  } catch (error) { webDavStatus.textContent = webDavError(error); }
+  finally { webDavBusy = false; syncWebDavButtons(); }
+});
 moreDialog.addEventListener('keydown', (event) => event.stopPropagation());
 moreDialog.addEventListener('click', (event) => {
   if (event.target === moreDialog) moreDialog.close();
 });
 moreDialog.addEventListener('close', () => {
+  ++webDavCredentialEpoch;
   webDavPassword.value = '';
   resetWebDavConfirmation();
   try { rememberWebDavSettings(); } catch { /* 配置只是偏好，存储不可用时不阻挡退出 */ }
@@ -1897,7 +2159,7 @@ let uiRefresh: (() => void) | null = null;
 
 /** 左上角热区里的三下点击。挂在 document 捕获阶段，不挡战场本身的点击。 */
 document.addEventListener('pointerdown', (e) => {
-  if (gateOpen || trainerOpen) return;
+  if (gateOpen || trainerOpen || modePicker.open || skillBooksDialog.open || unitSkillDialog.open) return;
   const r = $('stage').getBoundingClientRect();
   if (!r.width) return;
   const s = r.width / 640;
@@ -2017,6 +2279,37 @@ function syncAfterTrainer() {
   }
 }
 
+let trainerSkillId: SkillId = 'critical';
+let trainerSkillMember = '';
+function renderTrainerSkills(party: string[], battle?: Battle) {
+  if (combatMode !== 'special' || story.pc < 0) return '';
+  const rosterId = party.includes(trainerSkillMember) ? trainerSkillMember : party[0] ?? '';
+  trainerSkillMember = rosterId;
+  const target = trainerSkillLearner(story, rosterId, battle);
+  const picked = trainerSkillId, skill = PASSIVE_SKILLS[picked];
+  const paused = !!battle && (mode !== 'idle' || battle.stage !== 'player');
+  const count = story.skillBooks?.[picked] ?? 0;
+  const own = target?.learnedSkills.includes(picked) ?? false;
+  const innate = target ? defaultSkillsFor(target).includes(picked) : false;
+  const why = paused ? '等我军待命后再修改。' : !target ? '尚无可编辑的我军武将。' :
+    innate ? '这是武将天赋，不能覆盖或移除。' : own ? '已研习；取消研习可腾出一个名额。' :
+    target.learnedSkills.length >= MAX_LEARNED_SKILLS ? '已达到研习上限。' : !canLearnSkill(target, picked) ? '当前武将不能研习此技能。' : '';
+  return '<details class="tr-skills"><summary>技能书与被动技能</summary>' +
+    '<div class="tr-skills-body"><label for="tr-skill-id">选择技能</label>' +
+    `<select id="tr-skill-id">${SKILL_IDS.map((id) => `<option value="${id}"${id === picked ? ' selected' : ''}>${esc(PASSIVE_SKILLS[id].name)}</option>`).join('')}</select>` +
+    `<p class="tr-skill-desc">${skill.playerOnly ? '<strong>我军限定</strong>　' : ''}${esc(skill.description)}</p>` +
+    '<div class="tr-skill-line"><label for="tr-skill-count">书库数量</label>' +
+    `<input id="tr-skill-count" type="number" inputmode="numeric" min="0" max="${MAX_BOOK_STACK}" value="${count}">` +
+    `<button class="btn" data-tr="skill-count"${paused ? ' disabled' : ''}>设置数量</button></div>` +
+    '<div class="tr-skill-line"><label for="tr-skill-officer">我军武将</label>' +
+    `<select id="tr-skill-officer"${party.length ? '' : ' disabled'}>${party.map((id) => `<option value="${esc(id)}"${id === rosterId ? ' selected' : ''}>${esc(officers[id].name)}</option>`).join('')}</select></div>` +
+    `<p class="tr-skill-note">${target ? `已研习 ${target.learnedSkills.length}/${MAX_LEARNED_SKILLS}，天赋不占名额。` : ''}${esc(why)}</p>` +
+    '<div class="tr-acts">' +
+    `<button class="btn" data-tr="skill-grant"${paused || !target || !canLearnSkill(target, picked) ? ' disabled' : ''}>加入已学</button>` +
+    `<button class="btn" data-tr="skill-forget"${paused || !own ? ' disabled' : ''}>取消研习</button></div>` +
+    '<p class="tr-skill-note">只改我军或公共技能书库，不消耗书和军资，不改变兵力、策略值或其他修改器数值。</p>' +
+    '<p class="tr-skill-feedback" role="status"></p>' + (target ? passiveDetails(combatMode, target) : '') + '</div></details>';
+}
 function renderTrainer(notice = '') {
   if (!trainerOpen) return;
   const el = $('trainer');
@@ -2024,6 +2317,7 @@ function renderTrainer(notice = '') {
   const oldCard = el.querySelector('.card.trainer') as HTMLElement | null;
   const oldList = el.querySelector('.tr-officers') as HTMLElement | null;
   const [cardTop, listTop] = [oldCard?.scrollTop ?? 0, oldList?.scrollTop ?? 0];
+  const skillPanelOpen = el.querySelector<HTMLDetailsElement>('.tr-skills')?.open ?? false;
   const party = story.party.filter((id) => officers[id]);
   const clsOptions = (cur: number) => TB.classNames.map((n, i) => `<option value="${i}"${i === cur ? ' selected' : ''}>${esc(n)}</option>`).join('');
   const rows = party.map((id) => {
@@ -2065,13 +2359,24 @@ function renderTrainer(notice = '') {
     '<button class="btn" data-tr="give-consum">消耗品各 10</button>' +
     '<button class="btn" data-tr="clear-bag">清空包袱</button></div>' +
     `<p class="tr-bag">包袱：${bag}</p>` +
+    renderTrainerSkills(party, fighting ? b : undefined) +
     '<p class="note">左上角連點三下再開（密碼 1122）。改動立刻生效，存檔時一併寫入。</p></div>';
   const newCard = el.querySelector('.card.trainer') as HTMLElement | null;
   const newList = el.querySelector('.tr-officers') as HTMLElement | null;
+  const skillPanel = el.querySelector<HTMLDetailsElement>('.tr-skills');
+  if (skillPanel) skillPanel.open = skillPanelOpen;
   if (newCard) newCard.scrollTop = cardTop;
   if (newList) newList.scrollTop = listTop;
   el.onchange = (ev) => {
     const t = ev.target as HTMLInputElement;
+    if (t.id === 'tr-skill-id' || t.id === 'tr-skill-officer') {
+      if (combatMode !== 'special') return;
+      if (t.id === 'tr-skill-id' && isSkillId(t.value)) trainerSkillId = t.value;
+      if (t.id === 'tr-skill-officer' && party.includes(t.value)) trainerSkillMember = t.value;
+      renderTrainer();
+      el.querySelector<HTMLElement>(`#${t.id}`)?.focus({ preventScroll: true });
+      return;
+    }
     const id = t.dataset.lv ?? t.dataset.exp ?? t.dataset.cls;
     if (id) {
       const r = (story.roster[id] ??= blank(id));
@@ -2111,6 +2416,23 @@ function renderTrainer(notice = '') {
     }
     if (!tr) return;
     if (tr === 'close') return closeTrainer();
+    if (tr === 'skill-count' || tr === 'skill-grant' || tr === 'skill-forget') {
+      if (combatMode !== 'special' || story.pc < 0 || (fighting && (mode !== 'idle' || b.stage !== 'player'))) return;
+      const id = trainerSkillId, skill = PASSIVE_SKILLS[id];
+      const input = el.querySelector<HTMLInputElement>('#tr-skill-count');
+      const changed = tr === 'skill-count'
+        ? !!input && setTrainerSkillBook(combatMode, story, id, input.valueAsNumber)
+        : editTrainerSkill(combatMode, story, trainerSkillMember, id, tr === 'skill-grant' ? 'grant' : 'forget', fighting ? b : undefined);
+      const message = changed ? `「${skill.name}」${tr === 'skill-count' ? `库存已设为 ${input?.value} 本` : tr === 'skill-grant' ? '已加入武将的已学技能' : '已取消研习'}。` :
+        `未修改。请确认武将可研习，或输入 0–${MAX_BOOK_STACK} 的整数库存。`;
+      syncAfterTrainer();
+      renderTrainer();
+      const feedback = el.querySelector<HTMLElement>('.tr-skill-feedback');
+      if (feedback) feedback.textContent = message;
+      const same = el.querySelector<HTMLButtonElement>(`[data-tr="${tr}"]`);
+      (same && !same.disabled ? same : el.querySelector<HTMLElement>('#tr-skill-id'))?.focus({ preventScroll: true });
+      return;
+    }
     if (tr === 'recruit') {
       const id = (el.querySelector('#tr-recruit') as HTMLSelectElement).value;
       if (!canRecruit || !id) return;
@@ -2390,12 +2712,15 @@ function showResult() {
     ? `<div class="tally"><span>所得軍資</span><b>${t.gold}</b>金` +
       `<em>賞金 ${t.reward} ＋ 拾得 ${t.found}</em></div>`
     : `<div class="tally"><span>軍資</span><b>${story.gold}</b>金<em>敗北不計賞金與拾得</em></div>`;
+  const battleLoot = b.combatMode === 'special' && totalBooks(b.skillBookLoot)
+    ? `<p class="result-skillbooks"><b>${t.won ? '技能书入库' : '未带回技能书'}</b>` +
+      SKILL_IDS.filter((id) => !!b.skillBookLoot?.[id]).map((id) => `${esc(PASSIVE_SKILLS[id].name)} ×${b.skillBookLoot![id]}`).join('、') + '</p>' : '';
   const tail = t.won
     ? `歷時 ${t.rounds} 回合<em>軍資 ${story.gold} → ${story.gold + t.gold}</em>`
     : `歷時 ${t.rounds} 回合<em>上限 ${lv.turnLimit} 回合</em>`;
   screen(
     `<h1 class="${t.won ? '' : 'lost'}">${t.won ? '勝利' : '敗北'}</h1><p class="sub">${esc(b.reason)}</p>` +
-    money +
+    money + battleLoot +
     `<table class="squad"><tr><th>武將</th><th>兵種</th><th>等級</th><th>經驗</th><th>兵力</th></tr>${rows}</table>` +
     `<p class="rounds">${tail}</p>` +
     `<div class="row"><button class="btn" data-go="next">${t.won || step?.lose !== undefined ? '續' : '重新開始'}</button>` +
@@ -2436,14 +2761,18 @@ function begin(d: Battle | null, slots?: Record<string, [number, number]>) {
     ({ b, evs } = newBattle(lv, SEED(), story.roster, { deploy, flags: story.flags, slots, combatMode }));
   }
   const lv = levelOf(b);
-  shown = sel = pick = null;
+  shown = inspected = sel = pick = null;
   rangeHint = false; // 换一场战斗就重新提示一次蓝橙格
   mode = 'busy';
   playBgm(battleBgm(lv, b.stage), true); // 开战：原版的战斗曲
   renderUnit(null);
   renderTile(0, 0);
   const lord = bySlot(b, lv.lord ?? -1) ?? b.units.find((u) => u.mode === 7) ?? b.units[0];
-  void scene.setBattle(b).then(() => (void scene.focus(lord.x, lord.y, true), present(evs))).then(() => {
+  void scene.setBattle(b).then(() => {
+    fit();
+    void scene.focus(lord.x, lord.y, true);
+    return present(evs);
+  }).then(() => {
     mode = 'idle';
     renderTurn();
     if (!d) { writeAutoSave(); log(`目标：${b.objective}`); }
@@ -2460,6 +2789,7 @@ const syncCameraButton = () => { if (cameraBtn) cameraBtn.textContent = cameraFo
 const syncSpeedButton = () => { if (speedBtn) speedBtn.textContent = `移动速度 ${ANIM_SPEEDS[animSpeedIndex].label}`; };
 const syncCombatModeButton = () => {
   $('stage').dataset.combatMode = combatMode;
+  $('skill-guide-toggle')?.toggleAttribute('hidden', combatMode !== 'special');
   for (const el of modePicker.querySelectorAll<HTMLButtonElement>('[data-mode-choice]')) {
     el.setAttribute('aria-pressed', String(el.dataset.modeChoice === combatMode));
   }
@@ -2479,6 +2809,11 @@ modePicker.addEventListener('click', (event) => {
 });
 const setCombatMode = (next: CombatMode) => {
   combatMode = next;
+  if (next === 'normal') {
+    inspected = null;
+    if (skillBooksDialog.open) skillBooksDialog.close();
+    if (unitSkillDialog.open) unitSkillDialog.close();
+  }
   if (typeof b !== 'undefined') {
     b.combatMode = combatMode;
     scene.refreshBattleSprites();
@@ -2486,6 +2821,7 @@ const setCombatMode = (next: CombatMode) => {
   }
   try { localStorage.setItem(COMBAT_MODE_KEY, combatMode); } catch { /* 存储不可用时仍允许本次切换 */ }
   syncCombatModeButton();
+  if ($('screen').querySelector('.camp')) uiRefresh?.();
   playSfx('confirm', 0.75);
 };
 /** 右下系统菜单和标题上的按钮都标出当前字形；标签本身用简体写，不参与转换。 */
@@ -2508,6 +2844,16 @@ const toggleCameraFollow = () => {
   syncCameraButton();
   playSfx('confirm', 0.75);
 };
+function openSkillGuide() {
+  if (combatMode !== 'special' || mode !== 'idle' || !$('screen').hidden) return;
+  showSkillBooks(skillBooksDialog, { story, preferred: '', members: [], guideOnly: true,
+    active: () => combatMode === 'special' && $('screen').hidden === true,
+    refresh: () => {
+      const opener = $('skill-guide-toggle');
+      if (opener?.offsetParent) opener.focus();
+      else if (document.body.classList.contains('touch')) $('touch-system').focus();
+    } });
+}
 const sysButtons: [string, string, () => void][] = [
   ['回合结束', '', () => void endTurn()],
   [sfxEnabled() ? '音效 開' : '音效 關', '', () => { toggleSfx(); syncSfxButton(); playSfx('confirm', 0.75); }],
@@ -2516,6 +2862,7 @@ const sysButtons: [string, string, () => void][] = [
   ['模式', 'mode-open', openModePicker],
   [scriptLabel(), 'script-toggle', toggleScriptMode],
   ['本关攻略', 'guide-toggle', () => openGuide()],
+  ['技能介绍', 'skill-guide-toggle', openSkillGuide],
   ['胜利条件', '', () => void talk('', `胜利：${b.objective}。失败：主将撤退，或 ${levelOf(b).turnLimit} 回合内未能取胜。`)],
   ['全军撤退', '', async () => {
     if (mode !== 'idle') return;
@@ -2541,6 +2888,12 @@ $('sys').replaceChildren(...sysButtons.map(([label, cls, on]) => {
     btn.setAttribute('aria-haspopup', 'dialog');
     btn.setAttribute('aria-controls', 'mode-picker');
   }
+  if (cls === 'skill-guide-toggle') {
+    btn.id = 'skill-guide-toggle';
+    btn.hidden = combatMode !== 'special';
+    btn.setAttribute('aria-haspopup', 'dialog');
+    btn.setAttribute('aria-controls', 'skill-books');
+  }
   if (label.startsWith('文字')) (btn.dataset.script = '1'), (scriptBtn = btn);
   return btn;
 }));
@@ -2549,7 +2902,7 @@ $('sys').replaceChildren(...sysButtons.map(([label, cls, on]) => {
 initScript();
 
 document.addEventListener('keydown', (e) => {
-  if (isSupportOpen() || moreDialog.open || modePicker.open) return;
+  if (isSupportOpen() || moreDialog.open || modePicker.open || skillBooksDialog.open || unitSkillDialog.open) return;
   if (e.key === 'Escape' && guideOpen) return closeGuide();
   if (e.key === 'Escape' && saveListEl()?.hidden === false) return closeSaveList();
   if (e.key === 'Escape' && trainerOpen) return closeTrainer();
@@ -2571,7 +2924,7 @@ const game = new Phaser.Game({
   width: VIEW_W * RES,
   height: VIEW_H * RES,
   scale: { zoom: 1 / RES }, // 画布按 3 倍分辨率画，显示成舞台里的 416×384
-  backgroundColor: '#0c1430',
+  transparent: true,
   banner: false,
   scene: BattleScene,
 });
@@ -2641,12 +2994,12 @@ function fit() {
   const safe = getComputedStyle($('safe-area'));
   const [left, right, top, bottom] = [safe.paddingLeft, safe.paddingRight, safe.paddingTop, safe.paddingBottom].map(parseFloat);
   const touch = touchLayout.matches;
-  const portrait = touch && height > width;
+  const portrait = height > width && (touch || width < 960);
   syncRotateButton();
   const inBattle = $('screen').hidden || $('screen').classList.contains('over-battle');
   const overlaysOpen = saveListEl()?.hidden === false || trainerOpen || guideOpen || gateOpen;
   const compact = touch && !portrait && inBattle && $('duelplay').hidden && !overlaysOpen;
-  const portraitBattle = portrait && inBattle && $('duelplay').hidden && !overlaysOpen;
+  const portraitBattle = portrait && inBattle && $('duelplay').hidden && (!touch || !overlaysOpen);
   document.body.classList.toggle('touch', touch);
   document.body.classList.toggle('portrait', portrait);
   document.body.classList.toggle('compact-battle', compact);
@@ -2656,16 +3009,28 @@ function fit() {
   if (touch && sys.parentElement !== document.body) document.body.append(sys);
   else if (!touch && sys.parentElement !== $('side')) { $('side').append(sys); closeTouchSystem(); }
   const availableW = Math.max(1, width - left - right);
-  const availableH = Math.max(1, height - top - bottom - ((compact || portraitBattle) ? 56 : 0) - (portrait ? 32 : 0));
-  const s = portraitBattle ? availableW / 640 : compact ? Math.min(availableH / VIEW_H, availableW / (VIEW_W + 252)) : Math.min(availableW / 640, availableH / 480);
-  const stageH = compact ? VIEW_H : portrait ? Math.max(480, availableH / s) : 480;
-  const stageW = compact ? availableW / s : 640;
-  const mapW = compact ? Math.max(416, stageW - 252) : portraitBattle ? 640 : 416;
-  const mapH = portraitBattle ? Math.min(stageH - 360, Math.max(500, stageH * 0.54)) : VIEW_H;
+  const portraitHint = touch && portrait ? 32 : 0;
+  const touchBar = touch && (compact || portraitBattle) ? 56 : 0;
+  const availableH = Math.max(1, height - top - bottom - portraitHint - touchBar);
+  const s = compact
+    ? Math.min(availableH / VIEW_H, availableW / (VIEW_W + 252))
+    : Math.min(availableW / 640, availableH / 480);
+  // The DOS scale is uniform. Aspect-ratio slack becomes real map viewport
+  // and panel space instead of a pair of opaque strips outside the stage.
+  const stageH = availableH / s, stageW = availableW / s;
+  const mapW = portraitBattle ? stageW : stageW - (compact ? 252 : 224);
+  const mapH = portraitBattle
+    ? Math.max(140, Math.min(stageH - 250, stageH * 0.56))
+    : compact ? stageH : stageH - 96;
   viewW = mapW;
   viewH = mapH;
-  // 手机一格保持 48 个屏幕像素；缩小的是可见地图范围，人物不随舞台缩小。
-  mapScale = compact || portraitBattle ? 1.5 / s : 1;
+  // 手机至少 48 个屏幕像素一格。平常只增加可见格数；当窗口长宽
+  // 超过有限地图时才用同一个比例放大两轴，铺满而不伸长棋子或造出空格。
+  const world = inBattle ? scene?.b : null;
+  const worldW = world ? world.w * CELL : Infinity;
+  const worldH = world ? world.h * CELL : Infinity;
+  const baseline = touch && (compact || portraitBattle) ? 1.5 / s : 1;
+  mapScale = Math.max(baseline, mapW * RES / worldW, mapH * RES / worldH);
   const st = $('stage').style;
   st.width = `${stageW}px`;
   st.height = `${stageH}px`;
@@ -2677,19 +3042,25 @@ function fit() {
   st.setProperty('--touch-size', `${44 / s}px`);
   st.setProperty('--touch-font', `${14 / s}px`);
   st.transform = `scale(${s})`;
-  st.left = `${x + left + (availableW - stageW * s) / 2}px`;
-  st.top = `${y + top + (portrait ? 32 : 0) + (availableH - stageH * s) / 2}px`;
-  const canvasW = Math.round(mapW * RES / mapScale), canvasH = Math.round(mapH * RES / mapScale);
+  st.left = `${x + left}px`;
+  st.top = `${y + top + portraitHint}px`;
+  const canvasW = Math.max(1, Math.min(worldW, Math.round(mapW * RES / mapScale)));
+  const canvasH = Math.max(1, Math.min(worldH, Math.round(mapH * RES / mapScale)));
   const cam = scene?.cameras.main;
   const center = cam ? [cam.scrollX + cam.width / 2, cam.scrollY + cam.height / 2] : null;
   if (game.scale.zoom !== mapScale / RES) game.scale.setZoom(mapScale / RES);
   if (game.canvas.width !== canvasW || game.canvas.height !== canvasH) {
     game.scale.resize(canvasW, canvasH);
-    if (cam && center && inBattle) cam.centerOn(center[0], center[1]);
+    if (cam && center && inBattle) {
+      cam.centerOn(center[0], center[1]);
+      scene?.onCameraChange();
+    }
   }
   else game.scale.refresh();
   game.canvas.style.width = `${mapW}px`;
   game.canvas.style.height = `${mapH}px`;
+  anchorBattleMenu();
+  if ($('screen').querySelector('.scene.field')) frameStoryCamera(storyCamera.x, storyCamera.y);
 }
 addEventListener('resize', fit);
 visualViewport?.addEventListener('resize', fit);
@@ -2752,7 +3123,7 @@ game.events.once('ready', () => {
     scene.onCell = (x, y) => void onCell(x, y);
     scene.onCancel = cancel;
     // 下令菜单、对白与演出进行中锁定手动镜头，避免菜单脱离部队或抢过自动跟随。
-    scene.canPan = () => (mode === 'idle' || mode === 'unit' || mode === 'target') && !answer && !trainerOpen && !gateOpen && !isSupportOpen() && !modePicker.open && $('screen').hidden && saveListEl()?.hidden !== false && !document.body.classList.contains('system-open');
+    scene.canPan = () => (mode === 'idle' || mode === 'unit' || mode === 'target') && !answer && !trainerOpen && !gateOpen && !isSupportOpen() && !moreDialog.open && !modePicker.open && !skillBooksDialog.open && !unitSkillDialog.open && $('screen').hidden && saveListEl()?.hidden !== false && !document.body.classList.contains('system-open');
     scene.onCameraChange = () => scene.drawMinimap(minimap);
     let minimapAt = 0;
     scene.events.on('postupdate', () => {
@@ -2762,11 +3133,16 @@ game.events.once('ready', () => {
     });
     scene.onHover = (x, y) => {
       renderTile(x, y);
-      const u = unitAt(b, x, y) ?? sel ?? shown;
+      if (unitSkillDialog.open) return;
+      const pinned = b.combatMode === 'special' && inspected?.on ? inspected : null;
+      const u = pinned ?? unitAt(b, x, y) ?? sel ?? shown;
       if (u !== shown) renderUnit(u);
     };
     scene.setAnimSpeed(matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : ANIM_SPEEDS[animSpeedIndex].v);
     scene.setCameraFollow(cameraFollow);
+    scene.setBattleUnitSize(preferredBattleUnitSize);
+    scene.setBattleAttackRate(preferredBattleAttackRate);
+    scene.setBattleHpPlacement(preferredBattleHpPlacement);
     if (import.meta.env.DEV) {
       // 仅开发模式：供调试与自动化测试读取状态
       if (params.has('fast')) (scene.speed = 0), (autoTalk = true);

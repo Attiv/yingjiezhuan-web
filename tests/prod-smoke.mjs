@@ -43,6 +43,12 @@ await page.reload();
 await page.waitForSelector('[data-go="start"]');
 assert.equal(await page.evaluate(() => typeof window.__yjz), 'undefined', '生产包不应带调试钩子');
 assert.match(await text('#screen h1'), /三國志英傑傳/);
+const verifyPassives = process.env.REQUIRE_PASSIVE_SKILLS === '1';
+if (verifyPassives) {
+  await page.click('#screen [data-open-mode]');
+  await page.click('#mode-picker [data-mode-choice="special"]');
+}
+
 
 await page.click('[data-go="start"]');
 // 点完自动开场，停在原版自由交谈房间。
@@ -66,6 +72,24 @@ assert.match(await text('#screen .card'), /汜水關之戰 — 出兵準備/);
 assert.match(await text('#screen .card'), /軍資 500 金/); // 曹操在序章拨的那 500
 await page.click('[data-buy="30"]'); // 买一袋豆（原版 100 金），看看商店与军资
 assert.match(await text('#screen .card'), /軍資 400 金/);
+if (verifyPassives) {
+  await page.click('[data-go="skill-books"]');
+  assert.equal(await page.locator('#skill-books [data-book]').count(), 15);
+  await page.click('[data-skill-tab="guide"]');
+  assert.match(await text('#skill-books [data-book="critical"]'), /15%/);
+  assert.match(await text('#skill-books [data-book="breakthrough"]'), /地形/);
+  assert.equal(await page.locator('#skill-books [data-skill-action]').count(), 0);
+  await page.click('[data-skill-tab="buy"]');
+  await page.click('[data-key="march"][data-skill-action="buy"]');
+  await page.click('[data-skill-tab="learn"]');
+  await page.selectOption('#skill-learner', 'guan_yu');
+  await page.click('[data-key="march"][data-skill-action="learn"]');
+  assert.match(await text('#skill-books-status'), /[关關]羽已研[习習]/);
+  await page.keyboard.press('Escape');
+  // Native dialog closes immediately; camp re-renders its gold in the queued close event.
+  await page.waitForFunction(() => /軍資 140 金/.test(document.querySelector('#screen .card')?.textContent ?? ''));
+}
+
 await page.click('[data-go="camp-go"]');
 await page.waitForSelector('.room-controls');
 await page.click('.actor[data-who="1"]');
@@ -91,6 +115,31 @@ for (let i = 0; i < 300; i++) {
 }
 assert.match(await text('#turn'), /第1回合/);
 assert.match(await text('#log'), /目标：一、殲滅華雄/);
+if (verifyPassives) {
+  // Reach the officer using only mouse movement on the real canvas; production exposes no game-state hook.
+  const box = await page.locator('#map canvas').boundingBox();
+  assert.ok(box);
+  let found = false;
+  for (const x of [.50, .58, .42, .65, .34, .72, .25]) {
+    for (const y of [.45, .53, .61, .37, .69, .29, .77]) {
+      await page.mouse.move(box.x + box.width * x, box.y + box.height * y);
+      if ((await text('#unit h2')).includes('關羽')) { found = true; break; }
+    }
+    if (found) break;
+  }
+  assert.ok(found, 'first battle should show Guan Yu');
+  assert.match(await text('#unit .unit-skill-actions'), /反[击擊][连連][击擊].*疾行/s);
+  await page.click('#unit [data-unit-skill="march"]');
+  assert.match(await text('#unit-skill-name'), /疾行/);
+  assert.match(await text('#unit-skill-description'), /移[动動]力 \+1/);
+  await page.keyboard.press('Escape');
+  await page.click('#skill-guide-toggle');
+  assert.equal(await page.locator('#skill-books [data-book]').count(), 15);
+  assert.equal(await page.locator('#skill-books [data-skill-action]').count(), 0);
+  await page.keyboard.press('Escape');
+  console.log('生产技能书：15 项说明、真实买书扣军资、关羽研习、出战显示天赋及已学技能');
+}
+
 const autoStart = await page.evaluate(() => localStorage.getItem('yjz.autosave.v1'));
 assert.ok(autoStart?.startsWith('YJZENC1:'), '生产版自动档应以 AES-GCM 密文保存');
 
@@ -109,6 +158,16 @@ const selectMode = async (mode, shot) => {
 };
 const originalTurn = await text('#turn');
 const normal = await selectMode('normal', 'normal'), special = await selectMode('special', 'special');
+await page.click('#sys .more-toggle');
+assert.equal(await page.locator('#battle-unit-size').inputValue(), '1.2');
+await page.selectOption('#battle-unit-size', '1.35');
+await page.getByRole('button', { name: /关[闭閉]更多[选選][项項]/ }).click();
+await page.locator('#turn').hover();
+await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+const enlarged = await page.locator('#map canvas').screenshot(pictures ? { path: join(pictures, 'special-135.png') } : {});
+assert.ok(!enlarged.equals(special), '正式包 135% 要真正改变同一特殊战场的像素');
+assert.equal(await text('#turn'), originalTurn);
+assert.equal(await page.evaluate(() => localStorage.getItem('yjz.special-unit-scale')), '1.35');
 const restored = await selectMode('normal', 'normal-restored');
 const diff = await page.evaluate(async (images) => {
   const [a,b,c] = await Promise.all(images.map(async (image) => {
