@@ -136,7 +136,11 @@ export function compileStory(input: unknown): { script: Script; stage: StageInfo
   };
 
   const stages: Record<string, StageInfo> = {};
-  const steps: Step[] = [{ t: 'stage', id: `story:${id}` }, { t: 'goto', label: target(entry, `${id}.entry`) }];
+  const steps: Step[] = [
+    { t: 'stage', id: `story:${id}` },
+    { t: 'action', op: { at: 0, op: 'map', map } },
+    { t: 'goto', label: target(entry, `${id}.entry`) },
+  ];
   for (const [name, raw] of Object.entries(phases)) {
     const path = `${id}.phases.${name}`;
     key(name, path);

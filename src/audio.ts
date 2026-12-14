@@ -1,5 +1,7 @@
+import { CONTACT_KINDS, type ContactKind } from './contact-sound';
+
 /**
- * 音效播放：21 个 WAV，第一次用户手势创建并恢复 Web Audio 设备。
+ * 音效播放：21 个通用 WAV、4 个特殊模式 WAV，第一次用户手势创建并恢复 Web Audio 设备。
  * 同一个键 45ms 内只放一次，静音开关写 localStorage，刷新后保留。
  */
 export type SfxKey =
@@ -15,20 +17,23 @@ export const SFX_KEYS: SfxKey[] = [
   'retreat', 'treasure', 'phase', 'victory', 'defeat',
 ];
 
+type SampleKey = SfxKey | `contact/${ContactKind}`;
+const contactSample = (kind: ContactKind): SampleKey => `contact/${kind}`;
+const samples: readonly SampleKey[] = [...SFX_KEYS, ...CONTACT_KINDS.map(contactSample)];
 const SAVE_KEY = 'yjz.sfx.v1';
 const THROTTLE_MS = 45;
 // 加载或恢复设备过慢时丢弃旧动作，避免稍后集中补播脚步和命中声。
 const MAX_DELAY_MS = 150;
-const htmlCache = new Map<SfxKey, HTMLAudioElement>();
-const files = new Map<SfxKey, Promise<ArrayBuffer | null>>();
-const buffers = new Map<SfxKey, AudioBuffer>();
-const decoding = new Map<SfxKey, Promise<AudioBuffer | null>>();
+const htmlCache = new Map<SampleKey, HTMLAudioElement>();
+const files = new Map<SampleKey, Promise<ArrayBuffer | null>>();
+const buffers = new Map<SampleKey, AudioBuffer>();
+const decoding = new Map<SampleKey, Promise<AudioBuffer | null>>();
 type Request = { at: number; generation: number };
 const last = new Map<SfxKey, Request>();
 /** 调试 / 自动化用：最近真正启动过的音效键。 */
 const played: SfxKey[] = [];
 type ErrorStage = 'context' | 'resume' | 'fetch' | 'decode' | 'play';
-type SfxError = { stage: ErrorStage; code: string; key?: SfxKey };
+type SfxError = { stage: ErrorStage; code: string; key?: SampleKey };
 const errors: SfxError[] = [];
 let enabled = (() => {
   try { return localStorage.getItem(SAVE_KEY) !== '0'; } catch { return true; }
@@ -48,7 +53,7 @@ function errorCode(error: unknown): string {
     ? name : 'Error';
 }
 
-function report(stage: ErrorStage, code: string, key?: SfxKey): void {
+function report(stage: ErrorStage, code: string, key?: SampleKey): void {
   errors.push({ stage, code, ...(key ? { key } : {}) });
   if (errors.length > 50) errors.shift();
 }
@@ -58,7 +63,7 @@ function record(key: SfxKey): void {
   if (played.length > 1000) played.shift();
 }
 
-function el(key: SfxKey): HTMLAudioElement {
+function el(key: SampleKey): HTMLAudioElement {
   let a = htmlCache.get(key);
   if (!a) {
     a = new Audio(`/assets/sfx/${key}.wav`);
@@ -68,7 +73,7 @@ function el(key: SfxKey): HTMLAudioElement {
   return a;
 }
 
-function loadFile(key: SfxKey): Promise<ArrayBuffer | null> {
+function loadFile(key: SampleKey): Promise<ArrayBuffer | null> {
   let pending = files.get(key);
   if (!pending) {
     pending = Promise.resolve().then(async () => {
@@ -89,7 +94,7 @@ function loadFile(key: SfxKey): Promise<ArrayBuffer | null> {
   return pending;
 }
 
-function decode(key: SfxKey): Promise<AudioBuffer | null> {
+function decode(key: SampleKey): Promise<AudioBuffer | null> {
   const cached = buffers.get(key);
   if (cached) return Promise.resolve(cached);
   let pending = decoding.get(key);
@@ -135,7 +140,7 @@ function resumeContext(fromGesture = false): Promise<boolean> {
 
 /** 可在手势前拉取 WAV；设备创建后再解码，同一资源只加载一次。 */
 export function preloadSfx(): void {
-  for (const key of SFX_KEYS) {
+  for (const key of samples) {
     if (backend === 'htmlaudio' || !contextConstructor()) {
       try { el(key).load(); } catch (error) { report('fetch', errorCode(error), key); }
     } else if (context) {
@@ -197,27 +202,29 @@ function startBuffer(key: SfxKey, buffer: AudioBuffer, request: Request, volume:
   }
 }
 
-async function waitAndPlay(key: SfxKey, request: Request, volume: number): Promise<void> {
+async function waitAndPlay(key: SfxKey, sample: SampleKey, request: Request, volume: number): Promise<void> {
   const ready = resumeContext();
-  const [buffer, running] = await Promise.all([decode(key), ready]);
+  const clip = sample === key ? decode(key) : decode(sample).then(buffer => buffer ?? decode(key));
+  const [buffer, running] = await Promise.all([clip, ready]);
   if (buffer && running) startBuffer(key, buffer, request, volume);
 }
 
 /** 播一次音效；同一键短时间内的重复请求会被丢掉。volume 是 0–1 的相对音量。 */
-export function playSfx(key: SfxKey, volume = 1): void {
+export function playSfx(key: SfxKey, volume = 1, contact?: ContactKind): void {
   if (!enabled || !unlocked) return;
   const now = performance.now();
   if (now - (last.get(key)?.at ?? -1e9) < THROTTLE_MS) return;
   const request = { at: now, generation };
   last.set(key, request);
   const level = Number.isFinite(volume) ? Math.max(0, Math.min(1, 0.62 * volume)) : 0;
+  const sample = contact ? contactSample(contact) : key;
   if (context) {
-    const buffer = buffers.get(key);
+    const buffer = buffers.get(sample);
     if (buffer && context.state === 'running') startBuffer(key, buffer, request, level);
-    else void waitAndPlay(key, request, level);
+    else void waitAndPlay(key, sample, request, level);
   } else {
     try {
-      const a = el(key).cloneNode() as HTMLAudioElement;
+      const a = el(sample).cloneNode() as HTMLAudioElement;
       a.volume = level;
       void a.play().then(() => {
         if (current(key, request)) record(key);
@@ -237,7 +244,8 @@ export const sfxDiagnostics = () => ({
   contextState: context?.state ?? 'unavailable',
   enabled,
   unlocked,
-  ready: [...buffers.keys()],
+  ready: SFX_KEYS.filter(key => buffers.has(key)),
+  contactReady: CONTACT_KINDS.filter(kind => buffers.has(contactSample(kind))),
   loading: decoding.size,
   errors: errors.map((error) => ({ ...error })),
 });

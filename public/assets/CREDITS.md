@@ -81,3 +81,16 @@ python3 tools/make_assets.py <cartography> <particles> <reloaded> <font.ttf>
 在 OPL2 上实时合成，游戏通过 `int 66h`（`ah=0`，`ds:dx` 指向数据）把乐谱送给驱动，
 目前没有可用的提取器；
 BGM 已由 `MUSIC.R3` / `OPMUSIC.R3` / `EDMUSIC.R3` 的 OPL 乐谱渲染，但效果音尚未还原。
+
+### 特殊模式的命中音（2026-12-14）
+
+`sfx/contact/{slash,arrow,stone,block}.wav` 是重新混制的 22.05 kHz、16-bit 单声道短音，不是光荣原版录音。只用于特殊模式的近战命中、弓弩命中、投石和格挡；正常模式仍使用上面的 21 个通用音效。
+
+| 文件 | CC0 原始素材 |
+|---|---|
+| `slash.wav` | artisticdude 的 [Swishes Sound Pack](https://opengameart.org/content/swishes-sound-pack) 中 `swish-12.wav`；Vehicle 的 [Fantasy Weapons and Apparel SFX Library](https://opengameart.org/content/fantasy-weapons-and-apparel-sfx-library) 中 `boots-leather-step-03.wav`、`sword-knife-clash-08.wav` |
+| `arrow.wav` | Vehicle 的 `arrow-feathers-03.wav`；pauliuw 的 [Hit sounds](https://opengameart.org/content/hit-sounds) 中 `Wood Hits 2.wav` |
+| `stone.wav` | Spring Spring（Julie Damsgaard）的 [Various Sound Effects](https://opengameart.org/content/various-sound-effects-0) 中 `small_rock_impact.wav`、`tap_stone.wav`；pauliuw 的 `Hit.wav` |
+| `block.wav` | Vehicle 的 `sword-knife-clash-18.wav`、`boots-leather-step-01.wav` |
+
+各层保留打击起音、压短余响，再混成一次命中的单个声音。[《三国志曹操传》实况“汜水关之战（战斗）”](https://www.bilibili.com/video/BV1Jp4y1H7Ft/?p=4)（约 1:52、1:54 的交锋）仅用来比对力度、瞬态和分频；未把原游戏或视频音频放进项目。

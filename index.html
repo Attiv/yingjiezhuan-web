@@ -17,9 +17,15 @@
     <main id="stage">
       <div id="map" aria-label="战场"></div>
       <aside id="side">
-        <div id="turn"></div>
+        <div id="turn">
+          <div id="turn-status"></div>
+          <button id="turn-next" class="btn" type="button" aria-keyshortcuts="N" title="选择下一支可行动部队（N）" aria-labelledby="turn-next-label" hidden disabled>
+            下一支 <b id="turn-count">0</b><span id="turn-next-label" hidden></span>
+          </button>
+        </div>
+        <div id="forecast" role="status" hidden></div>
         <section id="unit" tabindex="0" aria-label="部队情报，可滚动查看" aria-live="polite"></section>
-        <div id="tile"></div>
+        <div id="tile"><div id="terrain-info"></div><button type="button" class="btn" id="report-open" aria-controls="battle-report" aria-haspopup="dialog">战报</button></div>
         <nav id="sys" aria-label="系统指令"></nav>
       </aside>
       <section id="minimap-box" aria-label="战场全图">
@@ -41,12 +47,21 @@
     </main>
     <nav id="touch-controls" aria-label="触屏操作">
       <button id="touch-rotate" class="btn" aria-label="切换屏幕方向">转横屏</button>
-      <button id="touch-log" class="btn" aria-expanded="false" aria-controls="log">战况</button>
+      <button id="touch-log" class="btn" aria-haspopup="dialog" aria-controls="battle-report">战报</button>
       <button id="touch-cancel" class="btn">取消</button>
       <button id="touch-system" class="btn" aria-expanded="false" aria-controls="sys">系统</button>
     </nav>
     <div id="rotate-hint" role="status"><span id="rotate-message">横屏游玩更清楚 · 单指拖动战场移动镜头</span></div>
     <div id="safe-area" aria-hidden="true"></div>
+    <dialog id="battle-report" class="card" aria-labelledby="report-title">
+      <form method="dialog"><h2 id="report-title">本战战报</h2><button class="btn">关闭</button></form>
+      <div class="report-filters">
+        <select id="report-round" aria-label="选择回合"></select>
+        <label><input type="checkbox" id="report-key"> 只看要事</label>
+      </div>
+      <div id="report-lines" tabindex="0" aria-label="战斗记录"></div>
+      <button id="enemy-speed" class="btn" type="button"></button>
+    </dialog>
     <dialog id="mode-picker" class="card" aria-labelledby="mode-heading">
       <form method="dialog" class="mode-head"><h2 id="mode-heading">模式</h2><button type="submit" class="btn" aria-label="关闭模式选择">关闭</button></form>
       <div class="mode-options" role="group" aria-labelledby="mode-heading">

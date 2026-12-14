@@ -58,6 +58,7 @@ function assertViewport(data, width, height, title = false) {
 const hpPositions = (p, slots) => p.evaluate(async slots => {
   const { scene, b } = window.__yjz;
   const { maxHp } = await import('/src/rules/core.ts');
+  const { HP_RIM, meterCapacity } = await import('/src/battle-meter.ts');
   const g = scene.children.getByName('board-officer-marks');
   const fills = [];
   function record() {
@@ -76,7 +77,7 @@ const hpPositions = (p, slots) => p.evaluate(async slots => {
     const x = token.x, y = token.y;
     const color = slot >= 15 ? 0x79c6ff : u.mode === 7 ? 0xff7078 : 0x74d99a;
     const i = fills.findIndex(q => q.color === color);
-    const track = fills[i - 2], bar = fills[i];
+    const track = fills.slice(0,i).findLast(rect => rect.color === HP_RIM), bar = fills[i];
     const idle = token.texture.key.startsWith('actor:caocao/')
       ? token.texture.get(Math.floor(Number(token.frame.name) / 8) * 8) : token.frame;
     const cv = document.createElement('canvas'); cv.width = idle.cutWidth; cv.height = idle.cutHeight;
@@ -87,8 +88,9 @@ const hpPositions = (p, slots) => p.evaluate(async slots => {
     for (let j = 3; j < data.length; j += 4) if (data[j] >= 128) opaque.push(((j - 3) / 4) % cv.width);
     const first = Math.min(...opaque), last = Math.max(...opaque);
     const silhouette = Math.round((last - first + 1) * token.scaleX);
-    const estimatedCenter = x + ((first + last + 1) / 2 - cv.width / 2) * token.scaleX * (token.flipX ? -1 : 1);
-    return { x, y, track, bar, silhouette, estimatedCenter, hp: scene.hpOf(slot), total: maxHp(u.cls, u.level), on: token.visible };
+    const opaqueCenter = (first + last + 1) / 2;
+    const estimatedCenter = x + ((token.flipX ? cv.width - opaqueCenter : opaqueCenter) - token.displayOriginX) * token.scaleX;
+    return { x, y, track, bar, silhouette, capacity: meterCapacity(silhouette), estimatedCenter, hp: scene.hpOf(slot), total: maxHp(u.cls, u.level), on: token.visible };
   });
 }, slots);
 const getSlots = p => p.evaluate(() => {
@@ -154,7 +156,7 @@ try {
     assert.ok(u.track?.y > u.y);
     assert.equal(u.track?.w, u.silhouette);
     assert.ok(Math.abs(u.track.x + u.track.w / 2 - u.estimatedCenter) < .6);
-    assert.equal(u.bar?.w, Math.round((u.silhouette - 2) * u.hp / u.total));
+    assert.equal(u.bar?.w, Math.round(u.capacity * u.hp / u.total));
   }
   let last;
   for (const size of ['1','1.2','1.35']) {
@@ -162,7 +164,7 @@ try {
     const above = await hpPositions(page, slots);
     assert.ok(above.every(u => u.track?.y < u.y && u.track?.w === u.silhouette
       && Math.abs(u.track.x + u.track.w / 2 - u.estimatedCenter) < .6
-      && u.bar.w === Math.round((u.silhouette - 2) * u.hp / u.total)), JSON.stringify(above));
+      && u.bar.w === Math.round(u.capacity * u.hp / u.total)), JSON.stringify(above));
     if (last) assert.ok(above.every((u,i) => u.track.y < last[i].track.y && u.track.w > last[i].track.w));
     last=above;
   }

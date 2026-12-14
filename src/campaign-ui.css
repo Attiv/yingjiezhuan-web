@@ -1,0 +1,24 @@
+.camp .camp-report { margin-top: 6px; overflow-wrap: anywhere; }
+.camp .camp-report summary {
+  color: var(--blue-hi); cursor: pointer; padding: 4px 0;
+  font-variant-numeric: tabular-nums; touch-action: manipulation;
+}
+.camp .camp-report summary:is(:focus-visible, :hover), .camp .camp-report[open] summary { color: var(--gold); }
+.camp .camp-report summary:focus-visible, .camp-lineup .btn:focus-visible { outline: 1px solid var(--gold); outline-offset: 2px; }
+.camp .camp-report p, .camp .camp-lineup-note { margin: 4px 0; }
+.camp .camp-report table {
+  width: 100%; border-collapse: collapse; text-align: left;
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+.camp .camp-report :is(td, th) { padding: 4px 2px; border-bottom: 1px solid var(--blue); }
+.camp .camp-report :is(td, th):last-child { text-align: right; }
+.camp .camp-report :is(th, small) { color: var(--blue-hi); font: inherit; }
+.camp .camp-report small { display: block; }
+.camp .camp-report strong { color: var(--gold); font-weight: normal; }
+.camp-equipment :is(th, td):nth-child(2) { width: 4.5em; }
+.camp-equipment :is(th, td):last-child { width: 7em; }
+.camp-lineup { display: flex; flex-wrap: wrap; gap: 6px; }
+.camp-lineup .btn { width: auto; touch-action: manipulation; }
+.camp-lineup .btn:disabled { color: var(--dim); background: var(--navy); border-color: var(--dim); }
+.camp-lineup-note { color: var(--blue-hi); }
+body.touch .camp .camp-report summary { min-height: var(--touch-size); font-size: var(--touch-font); line-height: 1.25; padding-block: 10px; }

@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { SCRIPT, scene } from '../src/data/game';
 import { StageScript, stageOf } from '../src/stage';
 import { nextStep, startStory, type Flag, type Script } from '../src/story';
+import { compileStory } from '../src/story-source';
+import lanternStation from '../stories/lantern-station.json';
+import watchpost from '../stories/watchpost.json';
 
 function play(id: string, seed = 0, flags: Record<string, Flag> = {}, previous = 'field') {
   const script: Script = { id, title: '', steps: scene(id) };
@@ -26,6 +29,31 @@ function play(id: string, seed = 0, flags: Record<string, Flag> = {}, previous =
 }
 
 describe('战斗外剧情的文字与地图同步', () => {
+  it.each([
+    [lanternStation, 'palace/000', [501, 502]],
+    [watchpost, 'palace/001', [601, 602]],
+  ] as const)('独立剧情 %# 开场加载地图并摆好房间人物', (input, map, people) => {
+    const { script, stages } = compileStory(input);
+    const story = startStory(script);
+    let stage = new StageScript(), section = '';
+    for (let n = 0; n < script.steps.length; n++) {
+      const step = nextStep(script, story);
+      if (!step) break;
+      if (section !== story.section) {
+        section = story.section;
+        stage = new StageScript(stages[section], stage);
+      }
+      if (step.t === 'action') stage.run(step.op);
+      if (step.t === 'room') {
+        expect(step.id).toBe(`${input.id}:arrival`);
+        expect(stage.map).toBe(map);
+        expect([...stage.people.keys()].sort()).toEqual(people);
+        return;
+      }
+    }
+    throw new Error('独立剧情没有到达开场房间');
+  });
+
   it('下邳战后去见曹操、献帝时，地图与交谈人物同步切换', () => {
     const story = startStory(SCRIPT);
     story.pc = SCRIPT.steps.findIndex(s => s.t === 'battle' && s.level === 'c1_s3_b4');

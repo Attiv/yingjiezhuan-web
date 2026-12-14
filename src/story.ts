@@ -77,6 +77,8 @@ export interface Story {
   bag: number[]; // 公共道具库
   skillBooks?: SkillBooks; // 特殊模式的公共技能书库；旧档没有此字段
   deploy: string[]; // 下一战出征名单
+  lastDeploy?: string[]; // 上一次实际出征的顺序，与正在编辑的编成分开
+  victories?: { level: string; rounds: number; officers: Record<string, { before: number; after: number; kills: number }> }[];
   gold: number;
   /** 可存档步骤的稳定位置，避免重新编译剧本后数组下标变化。 */
   resume?: { t: 'battle' | 'camp' | 'room'; id: string };

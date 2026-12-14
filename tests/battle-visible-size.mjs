@@ -24,6 +24,7 @@ const measure= key => page.evaluate(async key=>{
     cam.setBackgroundColor(tint);
     objects.forEach(o=>o.setVisible(o===token));
     token.setPosition(cam.scrollX+144,cam.scrollY+144);
+    scene.refreshFormation(); // Isolated pixels must be measured without the original neighbours.
     const probe=await new Promise(resolve=>{
       scene.game.events.once('postrender',()=>{
         renderer.snapshotArea(0,0,288,288,resolve);
@@ -48,6 +49,7 @@ const measure= key => page.evaluate(async key=>{
     cam.setBackgroundColor(oldBg);
     token.setPosition(oldX,oldY);
     objects.forEach((o,i)=>o.setVisible(visible[i]));
+    scene.refreshFormation();
   }
 },key);
 

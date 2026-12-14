@@ -8,7 +8,7 @@ android {
         applicationId 'dev.vitta.yingjiezhuan'
         minSdk 26
         targetSdk 36
-        versionCode 3
+        versionCode 4
         versionName webPackage.version
     }
     buildFeatures { buildConfig true }

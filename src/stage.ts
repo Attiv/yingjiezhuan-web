@@ -1,4 +1,3 @@
-import RAW from './data/stages.json';
 import type { Step } from './story';
 
 /**
@@ -76,7 +75,13 @@ export interface StageInfo {
   routes?: string[];
 }
 
-export const STAGES = RAW as unknown as Record<string, StageInfo>;
+export let STAGES: Record<string, StageInfo> = {};
+export async function ensureStages(): Promise<void> {
+  STAGES = (await import('./data/stages.json')).default as unknown as Record<string, StageInfo>;
+}
+// 浏览器在开局或读档时加载，服务端测试直接同步查询舞台。
+if (import.meta.env.SSR) await ensureStages();
+
 const STORY_STAGES: Record<string, StageInfo> = {};
 export function registerStoryStage(id: string, info: StageInfo): void {
   if (!id.startsWith('story:')) throw new Error(`自定义剧情场景 ${id} 必须使用 story: 前缀`);
@@ -142,31 +147,48 @@ export class StageScript {
     const field = this.map === 'field';
     const grid = field ? this.info?.routes : this.info?.walk?.[this.map];
     const end = `${x},${y}`, start = `${from.x},${from.y}`;
-    const queue = [{ x: from.x, y: from.y }];
-    const parent = new Map<string, string | null>([[start, null]]);
-    for (let i = 0; i < queue.length && i < 20000; i++) {
-      const p = queue[i];
-      const dirs = field ? [[-1,-1], [0,-1], [1,-1], [-1,0], [1,0], [-1,1], [0,1], [1,1]]
-        : [[-1, p.x % 2 === 0 ? 0 : -1], [1, p.x % 2 === 0 ? 0 : -1], [-1, p.x % 2 === 0 ? 1 : 0], [1, p.x % 2 === 0 ? 1 : 0]];
-      for (const [dx, dy] of dirs) {
-        const n = { x: p.x + dx, y: p.y + dy }, key = `${n.x},${n.y}`;
-        if (parent.has(key)) continue;
-        if (grid ? grid[n.y]?.[n.x] !== '#' : n.x < 0 || n.y < 0 || n.x > 63 || n.y > 63) continue;
-        parent.set(key, `${p.x},${p.y}`);
-        if (key === end) {
-          const out = [n];
-          let k = parent.get(key);
-          while (k && k !== start) {
-            const [px, py] = k.split(',').map(Number);
-            out.push({ x: px, y: py }); k = parent.get(k);
-          }
-          return out.reverse();
+    const targetPoint = field ? fieldPoint(x, y) : mapPoint(x, y);
+    const occupied = new Set([...this.people.values()]
+      .filter((p) => p.who !== who).map((p) => `${p.x},${p.y}`));
+    const distance = (p: { x: number; y: number }) => {
+      const a = field ? fieldPoint(p.x, p.y) : mapPoint(p.x, p.y);
+      return (a.left - targetPoint.left) ** 2 + (a.top - targetPoint.top) ** 2;
+    };
+    const search = (avoidPeople: boolean) => {
+      const queue = [{ x: from.x, y: from.y }];
+      const parent = new Map<string, string | null>([[start, null]]);
+      let closest = start, closestDistance = distance(from);
+      for (let i = 0; i < queue.length && i < 20000; i++) {
+        const p = queue[i];
+        const dirs = field ? [[-1,-1], [0,-1], [1,-1], [-1,0], [1,0], [-1,1], [0,1], [1,1]]
+          : [[-1, p.x % 2 === 0 ? 0 : -1], [1, p.x % 2 === 0 ? 0 : -1], [-1, p.x % 2 === 0 ? 1 : 0], [1, p.x % 2 === 0 ? 1 : 0]];
+        for (const [dx, dy] of dirs) {
+          const n = { x: p.x + dx, y: p.y + dy }, key = `${n.x},${n.y}`;
+          if (parent.has(key)) continue;
+          if (grid ? grid[n.y]?.[n.x] !== '#' : n.x < 0 || n.y < 0 || n.x > 63 || n.y > 63) continue;
+          if (avoidPeople && key !== end && occupied.has(key)) continue;
+          parent.set(key, `${p.x},${p.y}`);
+          const d = distance(n);
+          if (d < closestDistance) { closest = key; closestDistance = d; }
+          if (key === end) { closest = key; break; }
+          queue.push(n);
         }
-        queue.push(n);
+        if (closest === end) break;
       }
-    }
-    // 某些脚本终点在门外，不把角色丢掉；保留明确的原始终点。
-    return [{ x, y }];
+      const out: { x: number; y: number }[] = [];
+      let key: string | null = closest;
+      while (key && key !== start) {
+        const [px, py] = key.split(',').map(Number);
+        out.push({ x: px, y: py }); key = parent.get(key) ?? null;
+      }
+      return { path: out.reverse(), reached: closest === end };
+    };
+    const clearPath = search(true);
+    if (clearPath.reached) return clearPath.path;
+    const anyPath = search(false);
+    if (anyPath.reached) return anyPath.path;
+    // 断路的退场目标先走到路网中最近的可达点，减少穿图直线段。
+    return [...clearPath.path, { x, y }];
   }
 
   take(n: number): StageOp[] {
@@ -264,13 +286,14 @@ export class StageScript {
     }
     if (!this.map) return;
     if (op.op === 'remove') return void this.people.delete(op.who);
+    const previous = this.people.get(op.who);
     this.people.set(op.who, {
       who: op.who,
       x: op.x ?? 0,
       y: op.y ?? 0,
-      dir: op.dir ?? 2,
-      sprite: this.graphics.get(op.who) ?? op.sprite ?? this.people.get(op.who)?.sprite ?? 0,
-      id: op.id ?? this.people.get(op.who)?.id,
+      dir: op.dir ?? (op.op === 'move' ? previous?.dir : undefined) ?? 2,
+      sprite: this.graphics.get(op.who) ?? op.sprite ?? previous?.sprite ?? 0,
+      id: op.id ?? previous?.id,
       walking: op.op === 'move',
     });
   }

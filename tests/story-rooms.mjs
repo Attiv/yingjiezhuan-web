@@ -3,7 +3,11 @@
 // verifyBeihaiRoom / verifyXuzhouRooms 覆盖北海赠金与徐州人物路线选择。
 import assert from 'node:assert/strict';
 
+// 导航完成时 Phaser 可能还没启动，标题出现时开发钩子与加密存档才都已初始化。
+const readyForSaves = page => page.waitForSelector('#screen [data-go="start"]');
+
 export async function roomFixtures(page) {
+  await readyForSaves(page);
   return page.evaluate(async () => {
     const { SCRIPT, officers } = await import('/src/data/game.ts');
     const { startStory, nextStep } = await import('/src/story.ts');
@@ -63,6 +67,7 @@ async function until(page, expected, pick = 0) {
 }
 
 async function loadSlot(page, slot) {
+  await page.evaluate(() => window.__yjz.saveStorage.flush());
   await page.reload();
   await page.waitForSelector('[data-go="load"]');
   await page.click('[data-go="load"]');
@@ -155,7 +160,10 @@ export async function verifyBranchStageSave(page, base) {
 
 // 两份 JSON 走正式加载入口；在同一测试 origin 验证档位按剧本隔离。
 export async function verifyImportedStories(page, base) {
-  const launch = query => page.goto(`${base}/${query}`);
+  const launch = async query => {
+    await page.goto(`${base}/${query}`);
+    await readyForSaves(page);
+  };
   await launch('');
   const fixtures = await roomFixtures(page);
   const originalRoom = 'c1_s0_story0:b0g2';
@@ -200,7 +208,6 @@ export async function verifyImportedStories(page, base) {
   }));
   for (const config of configs) {
     await launch(`?story=${config.id}`);
-    await page.waitForSelector('#screen [data-go="start"]');
     assert.match(await page.evaluate(() => document.querySelector('#screen .sub').textContent), /独立剧情/, '标题要点明这是哪部独立剧情');
     assert.ok(await page.evaluate(() => document.querySelector('#screen [data-go="load"]').disabled), `${config.id} 不应看到其他剧本的存档`);
     for (const [i, route] of config.routes.entries()) {
@@ -378,6 +385,7 @@ export async function verifyRooms(page) {
 }
 
 export async function verifyBeihaiRoom(page) {
+  await readyForSaves(page);
   const roomId = 'c1_s1_story4:b4g1';
   const fixture = await page.evaluate(async roomId => {
     const { SCRIPT, officers } = await import('/src/data/game.ts');
@@ -452,6 +460,7 @@ export async function verifyBeihaiRoom(page) {
 }
 
 export async function verifyXuzhouRooms(page) {
+  await readyForSaves(page);
   const first = 'c1_s1_story6:b6g2', decision = 'c1_s1_story6:b6g3';
   const fixture = await page.evaluate(async first => {
     const { SCRIPT, officers } = await import('/src/data/game.ts');
@@ -546,6 +555,7 @@ export async function verifyXuzhouRooms(page) {
 }
 
 export async function verifyXuzhouSecondScene(page) {
+  await readyForSaves(page);
   const first = 'c1_s2_story1:b1g1';
   const second = 'c1_s2_story1:b1g2';
   const fixture = await page.evaluate(async ({ first }) => {
@@ -640,6 +650,7 @@ export async function verifyXuzhouSecondScene(page) {
 }
 
 export async function verifyXuzhouReturnRooms(page) {
+  await readyForSaves(page);
   const first = 'c1_s1_story10:b10g1';
   const second = 'c1_s1_story10:b10g2';
   const farewell = 'c1_s1_story11:b11g1';
@@ -697,6 +708,7 @@ export async function verifyXuzhouReturnRooms(page) {
 }
 
 export async function verifyXiaopeiReturnRooms(page) {
+  await readyForSaves(page);
   const first = 'c1_s2_story6:b6g1', second = 'c1_s2_story6:b6g2';
   const fixture = await page.evaluate(async first => {
     const { SCRIPT, officers, itemId } = await import('/src/data/game.ts');
@@ -815,6 +827,7 @@ export async function verifyXiaopeiReturnRooms(page) {
 
 // 吕布来投与钦差到访：三组／四组真实点击链，议事厅重摆后的舞台继承与中途读档。
 export async function verifyLubuEnvoyRooms(page) {
+  await readyForSaves(page);
   const first = 'c1_s2_story8:b8g1';
   const fixture = await page.evaluate(async first => {
     const { SCRIPT, officers } = await import('/src/data/game.ts');
@@ -935,6 +948,7 @@ export async function verifyLubuEnvoyRooms(page) {
 
 // 许昌议事厅：两轮闲谈、曹操两次推进、官邸按钮与谋士议事。
 export async function verifyXuchangRoom(page) {
+  await readyForSaves(page);
   const first = 'c1_s2_story14:b14g1';
   const fixture = await page.evaluate(async first => {
     const { SCRIPT, officers } = await import('/src/data/game.ts');
@@ -1015,6 +1029,7 @@ export async function verifyXuchangRoom(page) {
 
 // 通用规则编出的房间：用稳定锚点直接载入，验证闲谈、人物推进与地点按钮换景。
 export async function verifyGenericGroupRoom(page) {
+  await readyForSaves(page);
   const first = 'c2_s0_story1:b1g1', second = 'c2_s0_story1:b1g2';
   const fixture = await page.evaluate(async first => {
     const { SCRIPT, officers } = await import('/src/data/game.ts');
@@ -1074,6 +1089,7 @@ export async function verifyGenericGroupRoom(page) {
 
 // 出征房间：最后一组问「出兵嗎？」，确认后列队、出兵，接下一场营地。
 export async function verifyDepartureRoom(page) {
+  await readyForSaves(page);
   const first = 'c1_s3_story3:b3g4';
   const fixture = await page.evaluate(async first => {
     const { SCRIPT, officers } = await import('/src/data/game.ts');
@@ -1118,6 +1134,7 @@ export async function verifyDepartureRoom(page) {
 
 // 选项幕：闲谈房间之后仍是原版选项，选「不是關羽」走生路。
 export async function verifyChoiceRoom(page) {
+  await readyForSaves(page);
   const first = 'c2_s0_story2:b2g0';
   const fixture = await page.evaluate(async first => {
     const { SCRIPT, officers } = await import('/src/data/game.ts');
@@ -1201,6 +1218,7 @@ export async function verifyChoiceRoom(page) {
 
 // 有序停顿的另一类：徐庶离队这一幕保留 pack 的 away，房间不碰队伍。
 export async function verifyXuShuRooms(page) {
+  await readyForSaves(page);
   const first = 'c2_s2_story1:b1g1';
   const fixture = await page.evaluate(async first => {
     const { SCRIPT, officers } = await import('/src/data/game.ts');
@@ -1255,6 +1273,7 @@ export async function verifyXuShuRooms(page) {
 
 // 推进组自带进退场：房间插在动作之前，流程照原顺序走完，不被走位打断。
 export async function verifyActionRoomPause(page) {
+  await readyForSaves(page);
   const first = 'c2_s3_story8:b8g1';
   const fixture = await page.evaluate(async first => {
     const { SCRIPT, officers } = await import('/src/data/game.ts');
@@ -1331,6 +1350,7 @@ export async function verifyActionRoomPause(page) {
 
 // 幕尾没有台词的闲谈组并进上一个房间：只出现一个停顿点，流程照原顺序走完。
 export async function verifyMergedTailRoom(page) {
+  await readyForSaves(page);
   const first = 'c2_s1_story4:b4g0';
   const fixture = await page.evaluate(async first => {
     const { SCRIPT, officers } = await import('/src/data/game.ts');
@@ -1374,6 +1394,7 @@ export async function verifyMergedTailRoom(page) {
 
 // 三顾茅庐：两段房间之后仍是原版选项；中间闲谈组已经并进第二个房间。
 export async function verifyLongChoiceRoom(page) {
+  await readyForSaves(page);
   const first = 'c2_s2_story3:b3g0', second = 'c2_s2_story3:b3g1';
   const fixture = await page.evaluate(async first => {
     const { SCRIPT, officers } = await import('/src/data/game.ts');
@@ -1427,8 +1448,9 @@ export async function verifyLongChoiceRoom(page) {
 
 // 原版按触发人各录一版的对白：点谁播谁那一版，不重复、不串台。
 export async function verifyBranchOptionRooms(page) {
+  await readyForSaves(page);
   const room = 'c1_s4_story6:b6g0';
-  const open = async who => {
+  const open = async () => {
     await page.evaluate(async ({ room }) => {
       const { SCRIPT, officers } = await import('/src/data/game.ts');
       const { startStory, restoreStoryPosition } = await import('/src/story.ts');

@@ -115,6 +115,7 @@ function posesFor(profile: string): readonly Actor[] {
       return { sheet: 'caocao/' + profile, localUrl: url(profile), animSet: String(i), frameWidth: 96, frameHeight: 96,
         anims: {
           idle: { frames: [f, f + 1], fps: 3 }, walk: { frames: [f + 2, f + 3], fps: 9 },
+          // 提势、挥击、短停、收势分别两拍，动作帧负责定音与结算。
           attack: { frames: [f + 4, f + 4, f + 5, f + 5, f + 6, f + 6, f + 7, f + 7], fps: 16, impact: 4 },
           // 原包 *_dead 是败退/缴械/异状，不能当普通受伤。使用立姿配局部后撤。
           hurt: { frames: [f, f + 1, f], fps: 14 },

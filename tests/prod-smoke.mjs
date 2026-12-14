@@ -20,8 +20,7 @@ const pwa = await page.evaluate(async () => {
 assert.equal(pwa.display, 'standalone', '应用 manifest 应声明独立窗口模式');
 assert.ok(pwa.icons.includes('192x192') && pwa.icons.includes('512x512'), '应提供安装所需图标尺寸');
 await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 60000 });
-await page.reload();
-await page.waitForSelector('[data-go="start"]');
+// 安装后直接断网，避免在线重载提前填充模块、字体等运行时缓存。
 const cachedAssets = await page.evaluate(async () => {
   const keys = await caches.keys();
   const cache = await caches.open(keys.find(key => key.startsWith('yingjiezhuan-')));
@@ -36,7 +35,6 @@ await page.context().setOffline(true);
 await page.reload();
 await page.waitForSelector('[data-go="start"]');
 assert.match(await text('#screen h1'), /三国志英杰传/);
-await page.context().setOffline(false);
 // 主流程按原版繁体断言；默认简体与切换另由 e2e 覆盖。
 await page.evaluate(() => localStorage.setItem('yjz.script', 'hant'));
 await page.reload();
@@ -51,6 +49,7 @@ if (verifyPassives) {
 
 
 await page.click('[data-go="start"]');
+await page.waitForSelector('#screen .title-card', { state: 'hidden' });
 // 点完自动开场，停在原版自由交谈房间。
 for (let i = 0; i < 5000; i++) {
   if (await exists('#screen .chapter')) { await page.click('#screen'); continue; }
@@ -115,6 +114,9 @@ for (let i = 0; i < 300; i++) {
 }
 assert.match(await text('#turn'), /第1回合/);
 assert.match(await text('#log'), /目标：一、殲滅華雄/);
+assert.equal(await page.evaluate(() => navigator.onLine), false, '剧情、营地、部署和战场均应在离线时加载');
+await page.context().setOffline(false);
+console.log('✓ 离线重载后从标题进入剧情、营地、部署与第一回合');
 if (verifyPassives) {
   // Reach the officer using only mouse movement on the real canvas; production exposes no game-state hook.
   const box = await page.locator('#map canvas').boundingBox();
@@ -140,6 +142,7 @@ if (verifyPassives) {
   console.log('生产技能书：15 项说明、真实买书扣军资、关羽研习、出战显示天赋及已学技能');
 }
 
+await page.waitForFunction(() => localStorage.getItem('yjz.autosave.v1')?.startsWith('YJZENC1:'));
 const autoStart = await page.evaluate(() => localStorage.getItem('yjz.autosave.v1'));
 assert.ok(autoStart?.startsWith('YJZENC1:'), '生产版自动档应以 AES-GCM 密文保存');
 

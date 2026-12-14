@@ -1,0 +1,24 @@
+#terrain-info { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#report-open { width: auto; text-align: center; }
+body.touch #report-open, #report-open[inert] { display: none; }
+#log p.important, .unit-warnings, #battle-report strong { color: var(--gold); }
+#battle-report { width: min(520px, 94vw); max-height: 92dvh; margin: auto; padding: 14px; color: var(--white); font: 16px/1.55 Pixel, monospace; }
+#battle-report[open] { display: flex; flex-direction: column; gap: 10px; }
+#battle-report::backdrop { background: #050810bc; }
+#battle-report form, .report-filters { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+#report-title { font: 22px/1.4 Pixel, monospace; margin: 0; color: var(--gold); }
+#battle-report .btn, #report-round, .report-filters label { min-height: 44px; width: auto; padding: 8px 12px; text-align: center; }
+#report-round { background: var(--navy); color: var(--white); border: 1px solid var(--blue-hi); font: inherit; }
+#report-lines { min-height: 48px; height: 48dvh; overflow: auto; overscroll-behavior: contain; border-block: 1px solid var(--blue-hi); padding-block: 8px; overflow-wrap: anywhere; }
+#report-lines h3 { color: var(--blue-hi); font: inherit; margin: 12px 0 4px; }
+#report-lines h3:first-child { margin-top: 0; }
+#report-lines p { margin: 0 0 4px; }
+#report-lines:focus-visible, #report-round:focus-visible { outline: 2px solid var(--gold); }
+#forecast { color: var(--white); border-left: 3px solid var(--gold); padding-left: 6px; white-space: pre-line; overflow: auto; overflow-wrap: anywhere; max-height: 30%; overscroll-behavior: contain; }
+#forecast::first-line { color: var(--gold); }
+body.touch #forecast { font-size: var(--touch-font); }
+body.touch.compact-battle #stage #forecast { max-height: 45%; }
+#menu .btn:disabled { color: var(--blue-hi); background: var(--navy); border-color: var(--blue); }
+#menu .btn[data-reason]::after { content: attr(data-reason); font-size: .92em; display: block; color: var(--white); }
+#menu.list { width: 150px; max-height: min(392px, calc(var(--map-height) - 12px)); }
+#menu .btn { overflow-wrap: anywhere; }

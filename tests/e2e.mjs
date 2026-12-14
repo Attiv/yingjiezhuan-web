@@ -1063,6 +1063,7 @@ await step('存档列表：多槽写入、概要、覆盖、删除 → 读指定
   await sys('存档');
   assert.equal(await page.$$eval('.auto-slot [data-act="write"], .auto-slot [data-act="delete"]', (els) => els.length), 0, '自动档不可手动覆盖或删除');
   await page.waitForSelector('#save-list:not([hidden]) .save-slot');
+  assert.equal(await page.locator('.auto-backups').count(), 0, '写档时不列出只读备份');
   // 檔一还留着营地存档；这次写到檔二，两个槽互不影响
   await page.click('#save-list [data-slot="1"][data-act="write"]');
   const saved = await state();
@@ -1109,9 +1110,70 @@ await step('存档列表：多槽写入、概要、覆盖、删除 → 读指定
   await page.click('#save-list [data-slot="auto"][data-act="read"]');
   await settle();
   assert.deepEqual(await state(), automatic, '独立自动档可恢复完整战况');
+  const stored = () => page.evaluate(() => ['yjz.saves.v1', 'yjz.autosave.v1', 'yjz.autosave.backups.v1'].map(key => localStorage.getItem(key)));
+  const beforeRestore = await stored();
+  assert.ok(beforeRestore.every(value => value?.startsWith('YJZENC1:')), '手动档、自动档和本机备份应分别加密');
+  await page.reload();
+  await page.click('#screen [data-go="load"]');
+  await page.locator('.auto-backups summary').press('Enter');
+  const backup = page.locator('[data-act="read-backup"][data-backup="0"]');
+  await backup.waitFor();
+  assert.match(await page.textContent('#backup-info-0'), /第2回合/);
+  await shot('30-auto-backups');
+  await backup.click();
+  await page.waitForFunction(() => window.__yjz.mode === 'idle' && document.getElementById('save-list').hidden);
+  assert.deepEqual(await state(), JSON.parse(autoBefore).battle, '刷新后仍可恢复上一回合开局');
+  assert.ok(await page.evaluate(() => window.__yjz.scene.b === window.__yjz.b), '战场画面应同步恢复');
+  assert.deepEqual(await stored(), beforeRestore, '读取备份不重写手动档、当前自动档或历史备份');
   await sys('读档');
   await page.click('#save-list [data-slot="1"][data-act="read"]');
   await settle();
+});
+
+await step('文件导出和 WebDAV 上传只包含手动槽与当前自动档，本机备份留在设备上', async () => {
+  await page.reload();
+  await page.click('#screen [data-go="more"]');
+  const directory = 'https://dav.example/dav/';
+  const uploads = [];
+  await page.route(`${directory}**`, async route => {
+    const request = route.request();
+    if (request.method() === 'PUT') uploads.push(request.postData());
+    await route.fulfill({ status: 204, headers: { 'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'PUT', 'Access-Control-Allow-Headers': 'Content-Type' } });
+  });
+  try {
+    await page.fill('#webdav-url', directory);
+    await page.fill('#webdav-username', '');
+    await page.click('#webdav-upload');
+    assert.equal(uploads.length, 0, '第一次点击仅请求确认');
+    await page.click('#webdav-upload');
+    await page.waitForSelector('#webdav-upload:enabled');
+    assert.match(await page.textContent('#more-status'), /已上传/);
+    assert.equal(uploads.length, 1);
+  } finally {
+    await page.unroute(`${directory}**`);
+  }
+  await page.click('#more form button');
+  await page.click('#screen [data-go="load"]');
+  assert.ok(await page.locator('.auto-backups summary').isVisible());
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('#save-list [data-act="export"]')]);
+  const expected = await page.evaluate(() => {
+    const read = key => JSON.parse(window.__yjz.saveStorage.getItem(key));
+    const { slots, last } = read('yjz.saves.v1');
+    return { slots, last, auto: read('yjz.autosave.v1') };
+  });
+  for (const encrypted of [readFileSync(await download.path(), 'utf8'), uploads[0]]) {
+    assert.match(encrypted, /^YJZENC1:/);
+    const archive = await page.evaluate(async text => {
+      const { decryptSaveText } = await import('/src/save-crypto.ts');
+      return JSON.parse(await decryptSaveText(text));
+    }, encrypted);
+    const { format, version, campaignId, exportedAt, ...content } = archive;
+    assert.equal(format, 'yingjiezhuan-save');
+    assert.equal(version, 1);
+    assert.ok(campaignId && exportedAt > 0);
+    assert.deepEqual(content, expected);
+  }
 });
 
 await step('从标题读战斗档：标题卡片必须收起，直接回到战场原状态', async () => {
@@ -1224,6 +1286,9 @@ await step('續 → 战后剧情：成长、军资与战场标志带回流程，
   assert.equal(st.flags['c0_s0_b5.won'], true, '战后应记下这一关打赢了');
   assert.equal(st.flags.orig_c0_s0_b5_ended, 1, '战场里的事件标志并回流程');
   assert.equal(st.roster.guan_yu.level, 2, '单挑升的级带回流程');
+  const victory = st.victories.at(-1);
+  assert.equal(victory.level, 'c0_s0_b5');
+  assert.equal(victory.officers.guan_yu.after, 2, '战绩记录战后等级');
   const s = await advance();
   st = await storyNow();
   assert.ok(s.camp || s.brief, '战后剧情演完应该到下一场战斗的营地或战前说明');
@@ -1249,6 +1314,8 @@ await step('刷新页面 → 讀取存檔：营地、军资、关羽 2 级都还
   assert.ok(s.camp || s.brief, '读档后应接着停在营地或战前说明');
   const st = await storyNow();
   assert.deepEqual(st.roster.guan_yu, saved.roster.guan_yu, '读档后的成长与存档一致');
+  assert.deepEqual(st.victories, saved.victories, '读档保留战绩，不重复结算');
+  assert.deepEqual(st.lastDeploy, saved.lastDeploy, '读档保留上次编成');
   assert.equal(st.gold, saved.gold);
   await shot('21-load-camp');
 });
@@ -1336,9 +1403,9 @@ await step('后期关卡实机：大地图、民众护送、军乐队都能开�
     const pc = G.steps.findIndex((st) => st.t === 'battle' && st.level === lid);
     assert.ok(pc > 0, `${lid} 应在流程里`);
     const story = { script: 'yingjiezhuan', pc, bg: '', picture: '', bgm: '', cast: [], flags: {}, roster, party, bag: [], deploy: [], gold: 10000, resume: { t: 'battle', id: lid } };
-    await page.evaluate((st) => {
-      window.__yjz.saveStorage.setItem('yjz.saves.v1', JSON.stringify({ slots: [{ story: st, at: Date.now() }], last: 0 }));
-      window.__yjz.saveStorage.setItem('yjz.save.v3', JSON.stringify({ story: st }));
+    await page.evaluate(async (st) => {
+      await window.__yjz.saveStorage.setItem('yjz.saves.v1', JSON.stringify({ slots: [{ story: st, at: Date.now() }], last: 0 }));
+      await window.__yjz.saveStorage.setItem('yjz.save.v3', JSON.stringify({ story: st }));
     }, story);
     await page.reload();
     await page.waitForSelector('[data-go="start"]');
@@ -1521,7 +1588,7 @@ await step('旧档迁移：信都营地保留已选分支，旧战斗档按关�
   oldBattle.story.pc = -1;
   delete oldBattle.story.resume;
   await page.evaluate(({ oldStory, oldBattle }) => {
-    window.__yjz.saveStorage.setItem('yjz.saves.v1', JSON.stringify({ slots: [{ story: oldStory, at: Date.now() }, oldBattle], last: 0 }));
+    return window.__yjz.saveStorage.setItem('yjz.saves.v1', JSON.stringify({ slots: [{ story: oldStory, at: Date.now() }, oldBattle], last: 0 }));
   }, { oldStory, oldBattle });
   await page.reload();
   await page.waitForSelector('[data-go="load"]');

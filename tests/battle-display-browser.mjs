@@ -52,8 +52,14 @@ async function screenshotFixture(p,reload=false){
 const pose=p=>p.evaluate(async()=>{
   const {battleUnitCalibration}=await import('/src/battle-display.ts');
   const {b,scene}=window.__yjz;const u=b.units.find(u=>u.key==='guan_yu'),s=scene.tokens.get(u.slot);
-  return {b,scale:s.scaleX,size:s.scaleX / battleUnitCalibration(s.texture.key),y:s.y,x:s.x,
-    foot:s.y+(0.86-s.originY)*s.displayHeight,view:[scene.cameras.main.scrollX,scene.cameras.main.scrollY],key:s.texture.key};
+  // Keep the exact nominal-size/footing check and independently sample dense formations.
+  const actual=s.scaleX, others=[...scene.tokens.values()].filter(t=>t!==s&&t.visible);
+  try {
+    for(const t of others)t.setVisible(false);
+    scene.refreshFormation();
+    return {b,actual,scale:s.scaleX,size:s.scaleX / battleUnitCalibration(s.texture.key),y:s.y,x:s.x,
+      foot:s.y+(0.86-s.originY)*s.displayHeight,view:[scene.cameras.main.scrollX,scene.cameras.main.scrollY],key:s.texture.key};
+  } finally { for(const t of others)t.setVisible(true);scene.refreshFormation(); }
 });
 const near=(actual,expected)=>assert.ok(Math.abs(actual-expected)<.001, JSON.stringify({actual,expected}));
 async function scrolledSkills(p,phone=false){
@@ -85,6 +91,7 @@ try{
   await page.selectOption('#battle-unit-size','1.35');
   const large=await pose(page);
   near(large.size,1.35);
+  assert.ok(large.actual>old.actual && large.actual<=large.scale,'相邻时仍随设置放大，但不越过原始偏好');
   assert.deepEqual(large.b,old.b);
   assert.deepEqual([large.x,large.y,large.view], [old.x,old.y,old.view]);
   assert.ok(Math.abs(old.foot-large.foot)<.001);
@@ -121,10 +128,27 @@ try{
     const {b,scene}=window.__yjz;
     const guan=b.units.find(u=>u.key==='guan_yu'), enemy=b.units.find(u=>u.key==='hua_xiong');
     scene.setAnimSpeed(.25);
-    const facts=[], record=()=>{
+    const positions=[guan.x,guan.y,enemy.x,enemy.y];
+    [guan.x,guan.y,enemy.x,enemy.y]=[6,5,10,5];
+    scene.sync();
+    for(const [slot,t] of scene.tokens) if(slot!==guan.slot && slot!==enemy.slot)t.setVisible(false);
+    scene.refreshFormation(); // Sample open ground, not the crowded deployment formation.
+    const facts=[], hold=(sprite,x,y)=>{
+      const dx=((sprite.flipX ? sprite.width-x : x)-sprite.displayOriginX)*sprite.scaleX;
+      const dy=(y-sprite.displayOriginY)*sprite.scaleY;
+      const c=Math.cos(sprite.rotation), s=Math.sin(sprite.rotation);
+      return [sprite.x+c*dx-s*dy,sprite.y+s*dx+c*dy];
+    }, record=()=>{
       const token=scene.tokens.get(guan.slot);
-      if(scene.moving.has(guan.slot)) facts.push(['move',token.scaleX,token.originY,battleUnitCalibration(token.texture.key)]);
-      for(const obj of scene.children.list) if(obj.name?.startsWith('grid-actor:')) facts.push(['hit',obj.scaleX,obj.originY,battleUnitCalibration(obj.texture.key)]);
+      if(scene.moving.has(guan.slot)) facts.push(['move',token.scaleX,battleUnitCalibration(token.texture.key),Math.abs((.86-token.originY)*token.scaleX-.36)]);
+      for(const u of [guan,enemy]){
+        const obj=scene.children.getByName('grid-actor:'+u.slot);
+        if(!obj)continue;
+        const {box}=scene.standingBounds(u,obj);
+        const x=(box.left+box.right)/2, y=box.bottom-3;
+        const before=hold(scene.tokens.get(u.slot),x,y), after=hold(obj,x,y);
+        facts.push(['hit',obj.scaleX,battleUnitCalibration(obj.texture.key),Math.hypot(before[0]-after[0],before[1]-after[1])]);
+      }
     };
     scene.events.on('postupdate',record);
     try{
@@ -135,14 +159,15 @@ try{
       await scene.play({t:'hit',a:guan.slot,d:enemy.slot,dmg:3,morale:0,counter:false});
     } finally{
       scene.events.off('postupdate',record);
+      [guan.x,guan.y,enemy.x,enemy.y]=positions;
       scene.sync();
     }
     return facts;
   });
   assert.ok(sampled.some(([name])=>name==='move') && sampled.some(([name])=>name==='hit'));
-  for(const [,scale,origin,calibration] of sampled){
+  for(const [mode,scale,calibration,footDrift] of sampled){
     near(scale/calibration,1.35);
-    assert.ok(Math.abs((.86-origin)*scale-(.86-.5))<.001);
+    assert.ok(footDrift<.001, JSON.stringify({mode,footDrift}));
   }
   console.log('✓ 真实 Phaser 逐帧行走与格子攻击保持 135% 同一脚点');
   for(const [width,height] of [[390,744],[844,390]]){

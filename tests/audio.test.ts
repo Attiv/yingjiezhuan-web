@@ -26,8 +26,8 @@ async function setup(webAudio = true, saved: string | null = null) {
     load = vi.fn();
     pause = vi.fn();
     play = htmlPlay;
-    cloneNode() { return new FakeAudio(); }
-    constructor() { htmlElements.push(this); }
+    cloneNode() { return new FakeAudio(this.src); }
+    constructor(readonly src = '') { htmlElements.push(this); }
   }
   class FakeSource {
     buffer: AudioBuffer | null = null;
@@ -84,7 +84,7 @@ describe('Web Audio 音效', () => {
     audio.preloadSfx();
     await settle();
     expect(contexts).toHaveLength(0);
-    expect(fetchAudio).toHaveBeenCalledTimes(21);
+    expect(fetchAudio).toHaveBeenCalledTimes(25);
     audio.playSfx('hit');
     expect(audio.sfxLog()).toEqual([]);
     audio.unlockSfx();
@@ -97,8 +97,9 @@ describe('Web Audio 音效', () => {
     audio.preloadSfx();
     audio.playSfx('hit');
     expect(audio.sfxLog()).toEqual(['hit']);
-    expect(fetchAudio).toHaveBeenCalledTimes(21);
-    expect(contexts[0].decodeAudioData).toHaveBeenCalledTimes(21);
+    expect(fetchAudio).toHaveBeenCalledTimes(25);
+    expect(contexts[0].decodeAudioData).toHaveBeenCalledTimes(25);
+    expect(audio.sfxDiagnostics().contactReady).toEqual(['slash','arrow','stone','block']);
     expect(htmlPlay).not.toHaveBeenCalled();
   });
 
@@ -193,7 +194,7 @@ describe('Web Audio 音效', () => {
     expect(sources).toHaveLength(1);
     audio.playSfx('hit');
     expect(audio.sfxLog()).toEqual(['step', 'hit']);
-    expect(contexts[0].decodeAudioData).toHaveBeenCalledTimes(21);
+    expect(contexts[0].decodeAudioData).toHaveBeenCalledTimes(25);
   });
 
   it('静音使待播请求失效，重新打开也不补播，设置写入存储', async () => {
@@ -236,7 +237,8 @@ describe('Web Audio 音效', () => {
     audio.playSfx('confirm');
     await settle();
     expect(audio.sfxLog().sort()).toEqual(['confirm', 'cursor']);
-    expect(fetchAudio).toHaveBeenCalledTimes(22);
+    expect(fetchAudio).toHaveBeenCalledTimes(26); // 25 份预载 + 失败后只重取 cursor
+    expect(fetchAudio.mock.calls.filter(([url]) => url === '/assets/sfx/cursor.wav')).toHaveLength(2);
   });
 
   it('设备恢复过慢时丢弃旧动作，下一次动作仍能正常发声', async () => {
@@ -323,6 +325,24 @@ describe('HTMLAudio 降级', () => {
       backend: 'htmlaudio', contextState: 'unavailable',
       errors: [{ stage: 'play', code: 'NotAllowedError', key: 'hit' }],
     });
+  });
+
+  it('不支持 Web Audio 时，特殊模式使用本地录音，正常模式用同名旧音效', async () => {
+    const { audio, htmlPlay, htmlElements, advance } = await setup(false);
+    audio.unlockSfx();
+    audio.playSfx('hit_heavy', 1, 'slash');
+    await settle();
+    expect(htmlElements.at(-1)?.src).toBe('/assets/sfx/contact/slash.wav');
+    advance(45);
+    audio.playSfx('hit_heavy');
+    await settle();
+    expect(htmlElements.at(-1)?.src).toBe('/assets/sfx/hit_heavy.wav');
+    expect(audio.sfxLog()).toEqual(['hit_heavy','hit_heavy']);
+    expect(htmlPlay).toHaveBeenCalledTimes(2);
+    advance(45);
+    audio.setSfxEnabled(false);
+    audio.playSfx('hit_heavy', 1, 'slash');
+    expect(htmlPlay).toHaveBeenCalledTimes(2);
   });
 
   it('仅在 HTMLAudio 确认启动后记录，并保留音量', async () => {

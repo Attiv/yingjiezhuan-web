@@ -56,8 +56,13 @@ try {
         for (const u of b.units) {
           const token = scene.tokens.get(u.slot);
           const renderSize = 96 * 1.2 * battleUnitCalibration(token.texture.key);
-          assert(token.texture.key.startsWith('actor:caocao/') && token.texture.key.endsWith('--' + color) && Math.abs(token.displayWidth - renderSize) < .01 && Math.abs(token.displayHeight - renderSize) < .01,
+          assert(token.texture.key.startsWith('actor:caocao/') && token.texture.key.endsWith('--' + color),
             `${color}方全兵种 ${u.cls} 运行图色不匹配 ${token.texture.key}`);
+          const { box } = scene.standingBounds(u, token);
+          const span = Math.max(box.right - box.left, box.bottom - box.top);
+          const expected = Math.min(renderSize, 96 * 88 * (.9 + .2 / .35 * .1) / span);
+          assert(Math.abs(token.displayWidth - expected) < .01 && Math.abs(token.displayHeight - expected) < .01,
+            `${color}方全兵种 ${u.cls} 密集横排没有按不透明轮廓等比避让`);
         }
       }
       b.units = [

@@ -158,7 +158,7 @@ export async function verifyCombatAnimation(page) {
         if (key && token(a).texture.key !== `actor:${attSpec.sheet}`) throw new Error(`${label}待机还在用通用骑兵`);
         const flight = () => scene.children.list.find(child => child.name?.startsWith('grid-flight:'));
         const ballistics = [];
-        let hitFlight, hitFlash = false, prematureDamage = false;
+        let hitFlight, hitAnchor, hitFlash = false, prematureDamage = false;
         const actor = slot => scene.children.list.find(child => child.name === `grid-actor:${slot}`);
         const sample = slot => {
           const s = actor(slot);
@@ -173,7 +173,7 @@ export async function verifyCombatAnimation(page) {
           if (!impacts && scene.hpOf(d) !== hpBefore) prematureDamage = true;
           const f = flight();
           if (f?.visible) ballistics.push([f.name, f.x, f.y]);
-          hitFlash ||= scene.children.list.some(obj => obj.texture?.key === 'scorch_01' && obj.x === token(d).x && obj.y === token(d).y);
+          hitFlash ||= scene.children.list.some(obj => /^grid-contact:(slash|arrow|stone)$/.test(obj.name));
           if (state.every(Boolean)) {
             samples.push(state);
             hiddenTokens ??= [token(a), token(d)].map(s => ({ ...tokenState(s), visible: true }));
@@ -187,6 +187,8 @@ export async function verifyCombatAnimation(page) {
             if (ev.t === 'hit') {
               const f = flight();
               hitFlight = f?.visible && [f.x, f.y];
+              const fx = scene.children.list.find(obj => /^grid-contact:(arrow|stone)$/.test(obj.name));
+              hitAnchor = fx && [fx.x, fx.y];
               impacts++; atImpact = [sample(a), sample(d)];
             }
             onImpact?.();
@@ -212,8 +214,9 @@ export async function verifyCombatAnimation(page) {
         if (shot) {
           if (ballistics.length < 2 || !ballistics.every(([name]) => name === 'grid-flight:' + shot)
               || new Set(ballistics.map(p => p.slice(1).join('/'))).size < 2 || !hitFlight
-              || Math.hypot(hitFlight[0] - token(d).x, hitFlight[1] - token(d).y) > .01)
-            throw new Error(`${label}弹道必须移动并在命中帧抵达目标格`);
+              || !hitAnchor || Math.hypot(hitFlight[0] - hitAnchor[0], hitFlight[1] - hitAnchor[1]) > .01
+              || Math.hypot(hitAnchor[0] - token(d).x, hitAnchor[1] - token(d).y) > 60)
+            throw new Error(`${label}弹道须在同帧落到守方轮廓，与局部接触效果重合`);
         } else if (ballistics.length) throw new Error(`${label}近战不应发射弹道`);
         if (flight()) throw new Error(`${label}残留弹道`);
         const attacks = samples.filter(([s]) => s.anim === `${scene.actorAnim(attSpec)}:attack`);
@@ -243,7 +246,7 @@ export async function verifyCombatAnimation(page) {
           throw new Error(`${label}攻守双方的逐帧坐标必须严格留在原格`);
         if (visibleToken || JSON.stringify(endState) !== JSON.stringify(hiddenTokens)) throw new Error(`${label}演出时应隐藏地图棋子，结束恢复位置、贴图帧、朝向、深度和尺寸`);
         if (Math.abs(token(a).x - start[0]) > 0.1 || Math.abs(token(d).x - start[1]) > 0.1 || actor(a) || actor(d)) throw new Error(`${label}结束后必须回到原格并清理演员`);
-        checks.push(`${label}：${defSpec ? '实际攻击/受击帧' : '攻击帧与原棋子原地受击闪光'}、impact 同步、原格站定、单格尺寸与完整复位正常`);
+        checks.push(`${label}：${defSpec ? '实际攻击/受击帧' : '攻击帧及缺图棋子的原格命中反馈'}、impact 同步、原格站定、单格尺寸与完整复位正常`);
       }
       checks.push('格子模式：present 攻击、远程攻击与两种反击均绕过 DOM 对阵层');
       {

@@ -205,6 +205,30 @@ describe('剧情舞台：一幕的调度', () => {
     expect(s.take(1)).toEqual([]);
   });
 
+  it('路径会绕开仍站在路上的人物，不改变脚本指定的终点', () => {
+    const info = stageOf('c0_s0_story1')!;
+    const stage = new StageScript(info, new StageScript({ map: 'palace/000', lines: 0, ops: [] }));
+    stage.run({ at: 0, op: 'place', who: 3, x: 16, y: 11 });
+    stage.run({ at: 0, op: 'place', who: 371, x: 14, y: 11 });
+    const path = stage.path(3, 5, 16);
+    expect(path.at(-1)).toEqual({ x: 5, y: 16 });
+    expect(path).not.toContainEqual({ x: 14, y: 11 });
+    for (const p of path) expect(info.walk?.['palace/000']?.[p.y]?.[p.x]).toBe('#');
+  });
+
+  it('出口与路网断开时先沿路走到最近的可达位置', () => {
+    const info = stageOf('c0_s0_story1')!;
+    const stage = new StageScript(info, new StageScript({ map: 'palace/000', lines: 0, ops: [] }));
+    stage.run({ at: 0, op: 'place', who: 6, x: 20, y: 9 });
+    const path = stage.path(6, 3, 17);
+    expect(path.at(-1)).toEqual({ x: 3, y: 17 });
+    expect(path.length).toBeGreaterThan(1);
+    for (const p of path.slice(0, -1)) expect(info.walk?.['palace/000']?.[p.y]?.[p.x]).toBe('#');
+    const [lastRoadCell] = [path.at(-2)!];
+    const from = mapPoint(lastRoadCell.x, lastRoadCell.y), exit = mapPoint(3, 17);
+    expect(Math.hypot(from.left - exit.left, from.top - exit.top)).toBeLessThan(40);
+  });
+
   it('行军道路路径不穿过非道路格，镜头坐标使用原始32px格', () => {
     const info = stageOf('c0_s0_story3')!;
     const s = new StageScript(info);
