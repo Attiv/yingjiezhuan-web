@@ -1,3 +1,7 @@
+import { arrange, lineup, turnBudget } from './rules/turn';
+import { allyProfiles, enlist, repairRecruits } from './recruitment';
+import { campaignHints } from './campaign-hints';
+import { battleLabel, playableTurn } from './battle-save';
 import * as Phaser from 'phaser';
 import './style.css';
 import './campaign-ui.css';
@@ -8,11 +12,13 @@ import { playSfx, preloadSfx, sfxDiagnostics, sfxEnabled, sfxLog, toggleSfx, unl
 import { sfxOf } from './sfx-map';
 import { DEMO, DEMO_ACTOR, DEMO_LEVELS, drawDemoActor } from './data/demo';
 import { SCRIPT, TITLE, battleGuide, defaultDeploy, faceOf, hasLevel, itemId, level, nameOf, officers, restoreBattleControl, scene as gameScene } from './data/game';
+import { renderShop } from './camp-shop-ui';
+import { campaignStock, itemShelf, markets, purchase, resalePrice, sellOne, shelves, takeFromBag, useClassItem, type Shelf } from './camp-shop';
 import { ITEM_SPEC, PROMOTE, classUse, isEquipment, itemEffect, priceOf, specOf } from './data/items';
 import { chapterTitle, marchChapter, marchMap } from './data/march';
 import { campaignProgress, compareEquipment, officerHistory, recallDeploy, recordVictory, restoreCampaignRecords } from './campaign-record';
 import { AutoSaveBackups } from './auto-save-backups';
-import { readReport, reportBatch, unitWarnings, type ReportLine } from './battle-report';
+import { aidResult, battleFeedback, readReport, reportBatch, unitWarnings, type ReportLine } from './battle-report';
 import { attackForecast, castReason, strategyForecast } from './battle-forecast';
 import { strategyName, strategySpec } from './data/strategies';
 import { DUEL_BGM, TITLE_BGM, battleBgm, isFighting, resultBgm } from './music';
@@ -46,7 +52,14 @@ declare global {
 
 const SAVE_KEY = 'yjz.save.v3'; // 流程进度 + 战斗状态
 const CAMERA_FOLLOW_KEY = 'yjz.camera-follow';
-const readCameraFollow = () => localStorage.getItem(CAMERA_FOLLOW_KEY) !== '0';
+// Preferences are optional. Save data still uses the explicit error path below.
+function preference(key: string) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+function remember(key: string, value: string) {
+  try { localStorage.setItem(key, value); } catch { /* Keep the current session's choice. */ }
+}
+const readCameraFollow = () => preference(CAMERA_FOLLOW_KEY) !== '0';
 let cameraFollow = readCameraFollow();
 /** 演出时长倍率：越小走得越快，0 = 省去演出。系统菜单里循环切换并记住选择。 */
 const ANIM_SPEED_KEY = 'yjz.anim-speed';
@@ -76,7 +89,7 @@ try {
   preferredBattleHpPlacement = battleHpPlacement(localStorage.getItem(BATTLE_HP_PLACEMENT_KEY));
 } catch { /* 无法读存储时用默认值 */ }
 const readAnimSpeed = () => {
-  const raw = localStorage.getItem(ANIM_SPEED_KEY);
+  const raw = preference(ANIM_SPEED_KEY);
   if (raw === null) return 2; // 没设过就是标准；Number(null) 是 0，别落到「瞬时」档
   const saved = Number(raw);
   const i = ANIM_SPEEDS.findIndex((s) => s.v === saved);
@@ -164,8 +177,7 @@ const blank = (id: string) => ({
 const API: StoryApi = {
   join(st, id) {
     if (!officers[id]) return log(`剧本里的人 ${id} 在武将表里没有，加入这一步略过。`);
-    if (!st.party.includes(id)) st.party.push(id);
-    st.roster[id] ??= blank(id);
+    enlist(st, id, () => blank(id));
     log(`${nameOf(id)} 加入。`);
   },
   away(st, id) {
@@ -175,7 +187,7 @@ const API: StoryApi = {
   },
   level(st, id, n) {
     const r = (st.roster[id] ??= blank(id));
-    r.level = Math.max(1, r.level + n);
+    r.level = Math.min(99, Math.max(1, r.level + n));
     log(`${nameOf(id)} 升到 ${r.level} 级。`);
   },
   item(st, id) {
@@ -251,7 +263,7 @@ const canCycleUnits = () => b.stage === 'player' && !b.undo && (mode === 'idle' 
 function renderTurn() {
   const [cls, label] = b.stage === 'ally' ? SIDE[1] : b.stage === 'enemy' ? SIDE[2] : SIDE[0];
   $('turn-status').innerHTML =
-    `<b>第${b.round}回合</b><span>限${levelOf(b).turnLimit}回</span>` +
+    `<b>第${b.round}回合</b><span>限${turnBudget(levelOf(b),b.vars)}回</span>` +
     `<span class="phase-${cls}">${label}行动</span><span>${weatherName(b.weather)}</span>`;
   // 临时移动只锁住下令对象，确认行动前仍计入本回合的待命总数。
   const turn = b.undo ? { ...b, undo: null } : b;
@@ -416,13 +428,14 @@ function describe(ev: Ev): string {
       ? `${name(ev.a)}使出「${strategyName(ev.id)}」：${name(ev.d)}兵力 -${ev.dmg}`
       : `${name(ev.a)}的「${strategyName(ev.id)}」被${name(ev.d)}识破`;
     case 'aid': return ev.ok
-      ? `${name(ev.a)}使出「${strategyName(ev.id)}」：${name(ev.d)}${[ev.hp ? `兵力 +${ev.hp}` : '', ev.morale ? `士气 ${ev.morale > 0 ? '+' : ''}${ev.morale}` : ''].filter(Boolean).join('，') || '毫无变化'}`
+      ? `${name(ev.a)}使出「${strategyName(ev.id)}」：${name(ev.d)}${aidResult(ev)}`
       : `${name(ev.a)}的「${strategyName(ev.id)}」被${name(ev.d)}识破`;
     case 'exp': return name(ev.slot) + [ev.gain ? `经验 +${ev.gain}` : '', ev.levels ? `升到 ${bySlot(b, ev.slot)!.level} 级` : ''].filter(Boolean).join('，') +
       (ev.learned.length ? `，学会「${ev.learned.map(strategyName).join('、')}」` : '');
-    case 'recover': return `${name(ev.slot)}休整：${[ev.hp ? `兵力 +${ev.hp}` : '', ev.morale ? `士气 +${ev.morale}` : ''].filter(Boolean).join('，')}`;
+    case 'recover': return ev.stillConfused ? `${name(ev.slot)}仍处于混乱中。` : `${name(ev.slot)}休整：${[ev.hp ? `兵力 +${ev.hp}` : '', ev.morale ? `士气 +${ev.morale}` : ''].filter(Boolean).join('，')}`;
+    case 'morale': return `${name(ev.slot)}士气 ${ev.delta}`;
     case 'hp': return `${name(ev.slot)}兵力 ${ev.delta}`;
-    case 'confuse': return ev.on ? `${name(ev.slot)}陷入混乱！` : `${name(ev.slot)}恢复了秩序。`;
+    case 'confuse': return ev.on ? `${name(ev.slot)}陷入混乱！` : `${name(ev.slot)}恢复秩序。`;
     case 'retreat': return `${name(ev.slot)}撤退。`;
     case 'spawn': return `${spawnTitle(ev)}赶到！`;
     case 'objective': return `胜利条件：${ev.text}`;
@@ -437,7 +450,8 @@ function describe(ev: Ev): string {
 }
 
 /** 依次播放一批规则事件；对话要等玩家点击。 */
-async function present(evs: Ev[]) {
+async function present(events: Ev[]) {
+  const evs = battleFeedback(events);
   report.push(...reportBatch(b, evs, describe));
   for (const ev of evs) {
     const fx = sfxOf(ev, b);
@@ -506,7 +520,7 @@ function talk(who: string, text: string, options: string[] = [], face = '', esc_
     (options.length ? `<div class="ask">${options.map((o, i) => `<button class="btn" data-i="${i}">${esc(o)}</button>`).join('')}</div>` : '') + '</div>';
   el.hidden = false;
   onEsc = esc_;
-  (el.querySelector('button') as HTMLElement | null)?.focus();
+  (el.querySelectorAll('button')[esc_ >= 0 ? esc_ : 0] as HTMLElement | undefined)?.focus();
   return new Promise((done) => {
     answer = (i) => ((answer = null), (el.hidden = true), done(i));
     if (autoTalk && !options.length) answer(0);
@@ -915,7 +929,7 @@ async function roomCamp() {
   if (!room || roomBusy || !roomDone) return;
   roomBusy = true;
   const run = storyRun;
-  await camp({ t: 'camp', battle: room.battle, title: `${lvOf(room.battle)?.name ?? ''} — 出兵準備`, shop: room.shop }, true);
+  await camp({ t: 'camp', battle: room.battle, title: `${lvOf(room.battle)?.name ?? ''} — 出兵準備`, shop: CAMPAIGN === SCRIPT ? campaignStock(room.battle,room.shop) : room.shop }, true);
   if (run !== storyRun) return;
   roomBusy = false;
   $('screen').className = 'story';
@@ -927,7 +941,9 @@ async function roomShop(items: number[]) {
   if (roomBusy || !roomDone) return;
   roomBusy = true;
   const run = storyRun;
-  await camp({ t: 'camp', battle: '', title: '道具屋', shop: items }, true, true);
+  const step = currentStep(CAMPAIGN, story);
+  const shop = CAMPAIGN === SCRIPT && step?.t === 'room' ? campaignStock(step.id,items) : items;
+  await camp({ t: 'camp', battle: '', title: '道具屋', shop }, true, true);
   if (run !== storyRun) return;
   roomBusy = false;
   $('screen').className = 'story';
@@ -1192,14 +1208,16 @@ function afterBattle() {
       addSkillBookLoot(story, loot); // Switching to normal never erases books already earned.
     }
   }
-  for (const [k, v] of Object.entries(b.vars)) if (!k.startsWith('__')) story.flags[k] = v as Flag;
+  const step = currentStep(CAMPAIGN, story);
+  if (won || (step?.t === 'battle' && step.lose !== undefined)) {
+    for (const [k, v] of Object.entries(b.vars)) if (!k.startsWith('__')) story.flags[k] = v as Flag;
+  }
   story.flags[`${b.level}.${won ? 'won' : 'lost'}`] = true;
   story.deploy = [];
   void playStory(nextStep(CAMPAIGN, story, won ? 0 : 1, API));
 }
 
 // ---------------------------------------------------------------- 营地 ----
-/** 商店价格来自原版道具表（items.json），不卖的道具按 100 金兜底。 */
 const SEED = () => Number(params.get('seed')) || Date.now();
 
 /** 出兵准备：编成、买道具、给武将配道具。出发时把名单记进流程。 */
@@ -1207,7 +1225,11 @@ function camp(step: Extract<Shown, { t: 'camp' }>, returnToRoom = false, shopOnl
   const lv = lvOf(step.battle);
   if (!lv && !shopOnly) throw new Error(`营地指向的关卡 ${step.battle} 没有数据`);
   let party = story.party.filter((id) => officers[id]);
-  if (!shopOnly && !story.deploy.length) story.deploy = defaultDeploy(step.battle, party, story.roster);
+  if (!shopOnly && lv) {
+    if (lv.deploy?.allowed) party = party.filter(id => lv.deploy!.allowed!.includes(id));
+    story.deploy = story.deploy.length ? lineup(lv,story.deploy.filter(id => party.includes(id)))
+      : defaultDeploy(step.battle, party, story.roster);
+  }
   const required = lv?.deploy?.required ?? [];
   const forbidden = lv?.deploy?.forbidden ?? [];
   const max = lv?.deploy?.max ?? party.length;
@@ -1222,7 +1244,7 @@ function camp(step: Extract<Shown, { t: 'camp' }>, returnToRoom = false, shopOnl
     const { won, lost } = campaignProgress(story, CAMPAIGN);
     const last = story.victories?.at(-1);
     return `<details class="camp-report camp-progress" id="camp-progress"><summary>戰役進度${chapter ? ` · ${esc(chapter.name)}` : ''} · 已勝 ${won.length} 關</summary>` +
-      `<p>本關　${esc(lv.name)} · 限 ${lv.turnLimit} 回合</p><p>目標　${esc(lv.goal)}</p>` +
+      `<p>本關　${esc(battleLabel(lv))} · 限 ${turnBudget(lv,story.flags)} 回合</p><p>目標　${esc(lv.goal)}</p>` +
       (last ? `<p>最近一勝　${battleName(last.level)} · ${last.rounds} 回合</p>` : '') +
       (won.length ? `<p>已勝　${won.map(battleName).join('、')}</p>` : '') +
       (lost.length ? `<p>未勝　${lost.map(battleName).join('、')}</p>` : '') + '</details>';
@@ -1230,7 +1252,7 @@ function camp(step: Extract<Shown, { t: 'camp' }>, returnToRoom = false, shopOnl
   const progressHtml = progress();
   const previous = () => lv?.deploy ? recallDeploy(story.lastDeploy ?? [], party, lv.deploy) : [];
   let lineupNote = '';
-  const lineup = () => {
+  const lineupControls = () => {
     if (shopOnly || !lv?.deploy) return '';
     const last = previous();
     return `<div class="camp-lineup"><button class="btn" data-go="last-deploy"${last.length ? '' : ' disabled'}>沿用上陣</button>` +
@@ -1263,6 +1285,7 @@ function camp(step: Extract<Shown, { t: 'camp' }>, returnToRoom = false, shopOnl
       `${shopOnly ? '' : `<i>${out ? '出陣' : '待命'}${locked ? '（必須）' : ''}</i>`}</button>` +
       (shopOnly ? '' : `<button class="btn tog" data-toggle="${id}"${locked || forbidden.includes(id) ? ' disabled' : ''}>${out ? '待命' : '出陣'}</button>`) + '</div>';
   }).join('');
+  let bagNote = '';
   const bag = () => {
     const counts = new Map<number, number>();
     for (const id of story.bag) counts.set(id, (counts.get(id) ?? 0) + 1);
@@ -1280,7 +1303,7 @@ function camp(step: Extract<Shown, { t: 'camp' }>, returnToRoom = false, shopOnl
       const p = PROMOTE[String(cls)];
       const need = p && p.item === id ? p.level : 0;
       const up = to !== null
-        ? `<button class="btn up" data-up="${i}">轉${esc(TB.classNames[to])}</button>`
+        ? `<button class="btn up" data-up="${i}">${specOf(id)?.promote ? '晉升' : '轉'}${esc(TB.classNames[to])}</button>`
         : need > level ? `<span class="need">Lv${need}</span>` : '';
       return `<span class="held" title="${esc(itemEffect(id))}"><button class="btn item" data-drop="${i}">${esc(itemName(id))}</button>${up}</span>`;
     }).join('');
@@ -1303,26 +1326,48 @@ function camp(step: Extract<Shown, { t: 'camp' }>, returnToRoom = false, shopOnl
   };
   const skillBookEntry = () => combatMode === 'special'
     ? `<div class="camp-skillbooks"><button class="btn" data-go="skill-books" aria-haspopup="dialog" aria-controls="skill-books">技能书</button><span>购买 · 研习｜库存 ${totalBooks(story.skillBooks)} 本</span></div>` : '';
-  const shop = step.shop.map((id) => `<div class="buy"><span>${esc(itemName(id))}<em>${esc(itemEffect(id))}</em></span>` +
-    `<button class="btn" data-buy="${id}"${story.gold < (priceOf(id) ?? 100) ? ' disabled' : ''}>${priceOf(id) ?? 100} 金</button></div>`).join('');
-  const render = () => {
+  const active = currentStep(CAMPAIGN,story);
+  const place = step.battle || (active?.t === 'room' ? active.id : story.section);
+  const cities = CAMPAIGN === SCRIPT ? markets(place) : [];
+  const stock = step.shop.filter(id => priceOf(id) !== null);
+  const available = shelves.filter(name => name === '出售' || stock.some(id => itemShelf(id) === name));
+  let shelf: Shelf = available[0];
+  let selling: number | null = null;
+  let shopNote = '';
+  const shop = () => renderShop({
+    shelf, available, stock, cities, bag:story.bag, gold:story.gold, selling,
+    officer:pick ? { cls:clsOf(pick), level:rosterOf(pick).level } : undefined,
+    notice:shopNote, skillBooks:skillBookEntry(),
+  },esc);
+  const render = (trigger = el.querySelector<HTMLButtonElement>('.camp button:focus')) => {
     party = story.party.filter((id) => officers[id]);
     // 真正滚动的是营地卡片，重建卡片前保存位置。
     const top = el.querySelector<HTMLElement>('.camp')?.scrollTop ?? 0;
+    const buyTop = trigger?.dataset.buy ? trigger.offsetTop : undefined;
     const open = [...el.querySelectorAll('.camp-report[open]')].map(panel => panel.id);
-    const action = el.querySelector<HTMLButtonElement>('.camp-lineup button:focus')?.dataset.go;
+    // Slot indices can change after an item is used. Only restore stable actions.
+    const key = ['pick', 'toggle', 'buy', 'bag', 'shelf', 'go'].find(k => trigger?.dataset[k] !== undefined);
     el.className = '';
     el.innerHTML = `<div class="card camp"><h1 style="font-size:24px;line-height:30px">${esc(step.title)}</h1>` +
-      `<p class="sub">軍資 ${story.gold} 金${shopOnly ? '' : `　出征 ${story.deploy.length}/${max} 名`}</p>${progressHtml}` +
-      `<div class="camp-cols"><section><h2>${shopOnly ? '武將' : '編成'}</h2>${lineup()}${rows()}</section>` +
-      `<section><h2>道具・${esc(officers[pick]?.name ?? '')}</h2><div class="items">${carried()}</div><h2>包袱</h2><div class="items">${bag()}</div>` +
-      `${equipment()}${info()}<h2>商店</h2>${skillBookEntry()}${shop}</section></div>` +
+      `<p class="sub">軍資 ${story.gold} 金${shopOnly ? '' : `　出征 ${story.deploy.length}/${max} 名`}` +
+      `<button class="btn camp-jump" data-go="camp-shop">商店</button>${available.includes('晉升') ? ' <button class="btn camp-jump" data-go="camp-promotions">兵種晉升</button>' : ''}</p>${progressHtml}` +
+      `<div class="camp-cols"><section><h2>${shopOnly ? '武將' : '編成'}</h2>${lineupControls()}${rows()}</section>` +
+      `<section><h2 id="camp-bag" tabindex="-1">道具・${esc(officers[pick]?.name ?? '')}</h2><div class="items">${carried()}</div><h2>包袱</h2><div class="items">${bag()}</div>` +
+      `<div role="status" class="note">${esc(bagNote)}</div>` +
+      `${equipment()}${info()}${shop()}</section></div>` +
       `<div class="row end"><button class="btn" data-go="camp-save">存檔</button>` +
       `<button class="btn" data-go="camp-go"${story.deploy.length || returnToRoom ? '' : ' disabled'}>${returnToRoom ? '返回' : '出陣'}</button></div>`;
     el.hidden = false;
     for (const id of open) el.querySelector(`#${id}`)?.setAttribute('open', '');
-    el.querySelector<HTMLElement>('.camp')!.scrollTop = top;
-    el.querySelector<HTMLElement>(`[data-go="${action ?? 'camp-go'}"]`)?.focus({ preventScroll: true });
+    const card = el.querySelector<HTMLElement>('.camp')!;
+    // 購買後包袱行數可能增加，保持同一件商品在原處。
+    const anchor = buyTop === undefined ? null : card.querySelector<HTMLElement>(`[data-buy="${trigger!.dataset.buy}"]`);
+    card.scrollTop = top + (anchor && buyTop !== undefined ? anchor.offsetTop - buyTop : 0);
+    const restored = key && trigger
+      ? [...el.querySelectorAll<HTMLButtonElement>(`button[data-${key}]:enabled`)].find(b => b.dataset[key] === trigger.dataset[key])
+      : undefined;
+    const fallback = trigger ? '.camp .row.on [data-pick]' : '[data-go="camp-go"]';
+    (restored ?? el.querySelector<HTMLElement>(fallback))?.focus({ preventScroll: true });
   };
   render();
   uiRefresh = render; // 修改器改军资 / 等级 / 兵种后，营地跟着重画
@@ -1336,9 +1381,38 @@ function camp(step: Extract<Shown, { t: 'camp' }>, returnToRoom = false, shopOnl
       const drop = t.closest<HTMLElement>('[data-drop]')?.dataset.drop;
       const up = t.closest<HTMLElement>('[data-up]')?.dataset.up;
       const go = t.closest<HTMLElement>('[data-go]')?.dataset.go;
+      const tab = t.closest<HTMLElement>('[data-shelf]')?.dataset.shelf;
+      const sell = t.closest<HTMLElement>('[data-sell]')?.dataset.sell;
+      const confirmSale = t.closest<HTMLElement>('[data-confirm-sale]')?.dataset.confirmSale;
+      if (tab || go === 'camp-promotions' || go === 'camp-shop' || go === 'camp-bag') {
+        const next = available.find(name => name === tab);
+        if (next) shelf = next;
+        if (go === 'camp-promotions') shelf = '晉升';
+        selling = null;
+        shopNote = '';
+        render(t.closest('button'));
+        const section = el.querySelector<HTMLElement>(go === 'camp-bag' ? '#camp-bag' : '#camp-shop');
+        if (!next) section?.focus({ preventScroll:true });
+        section?.scrollIntoView({ block:'start' });
+        return;
+      }
+      if (shelf === '出售' && (sell || confirmSale || go === 'cancel-sale')) {
+        shopNote = '';
+        if (confirmSale && selling === Number(confirmSale) && sellOne(story,selling)) {
+          shopNote = `已售出${itemName(selling)}，獲得 ${resalePrice(selling)} 金。`;
+          bagNote = shopNote;
+        }
+        selling = sell && story.bag.includes(Number(sell)) ? Number(sell) : null;
+        render(t.closest('button'));
+        const focus = selling === null ? '[data-shelf="出售"]' : '[data-go="cancel-sale"]';
+        el.querySelector<HTMLElement>(focus)?.focus();
+        return;
+      }
       // Native details toggles need to keep their own DOM; only actions that change camp state repaint.
       if (pickId === undefined && toggle === undefined && buy === undefined && bagId === undefined &&
           drop === undefined && up === undefined && go === undefined) return;
+      selling = null;
+      shopNote = '';
       if (go === 'skill-books') {
         if (combatMode !== 'special') return;
         const campStory = story;
@@ -1376,34 +1450,22 @@ function camp(step: Extract<Shown, { t: 'camp' }>, returnToRoom = false, shopOnl
         if (out && !required.includes(toggle)) story.deploy = story.deploy.filter((x) => x !== toggle);
         else if (!out && story.deploy.length < max) story.deploy.push(toggle);
       }
-      if (buy) {
-        const id = Number(buy);
-        const price = priceOf(id) ?? 100;
-        if (story.gold >= price) {
-          story.gold -= price;
-          story.bag.push(id);
-        }
+      bagNote = '';
+      if (buy && itemShelf(Number(buy)) === shelf && purchase(story, stock, Number(buy))) {
+        shopNote = bagNote = `${itemName(Number(buy))}已放入包袱，餘 ${story.gold} 金。`;
       }
-      if (bagId) {
-        const id = Number(bagId);
-        const cur = rosterOf(pick);
-        if (cur.items.length < 8) {
-          cur.items.push(id);
-          story.bag.splice(story.bag.indexOf(id), 1);
-        }
+      if (bagId && pick && !takeFromBag(story,rosterOf(pick),Number(bagId))) {
+        bagNote = '隨身已滿，請先將一件道具放回包袱。';
       }
       if (drop !== undefined) {
         const cur = rosterOf(pick);
         if (cur.items[Number(drop)] !== undefined) story.bag.push(cur.items.splice(Number(drop), 1)[0]);
       }
-      if (up !== undefined) {
-        const cur = rosterOf(pick);
-        const id = cur.items[Number(up)];
-        const to = id === undefined ? null : classUse(clsOf(pick), cur.level, id);
+      if (up !== undefined && pick) {
+        const to = useClassItem(rosterOf(pick),officers[pick].cls,Number(up));
         if (to !== null) {
-          cur.cls = to;
-          cur.items.splice(Number(up), 1);
-          log(`${officers[pick].name} 轉職為${TB.classNames[to]}。`);
+          bagNote = `${officers[pick].name} 已轉為${TB.classNames[to]}。`;
+          log(bagNote);
         }
       }
       if (go === 'camp-go') {
@@ -1412,8 +1474,8 @@ function camp(step: Extract<Shown, { t: 'camp' }>, returnToRoom = false, shopOnl
         uiRefresh = null;
         return done();
       }
-      if (go === 'camp-save') openSaveList('save');
-      render();
+      if (go === 'camp-save') return openSaveList('save');
+      render(t.closest('button'));
     };
   });
 }
@@ -1551,6 +1613,7 @@ function selectNextUnit() {
   const next = b.units.slice(start + 1).find((u) => canCommand(b, u)) ?? b.units.find((u) => canCommand(b, u));
   if (!next) return;
   select(next);
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   scene.locateCell(next.x, next.y);
 }
 nextUnitButton.addEventListener('click', selectNextUnit);
@@ -1720,6 +1783,7 @@ function cancel() {
       moveReportStart = null;
       scene.sync();
     }
+    if (scene.keyboardCell) scene.locateCell(u.x, u.y);
     return canCommand(b, u) ? select(u) : deselect();
   }
   if (mode === 'unit' || mode === 'idle') deselect();
@@ -1794,9 +1858,7 @@ function validSave(d: SaveData | null | undefined): SaveData | null {
   if (typeof bt !== 'object' || Array.isArray(bt)) return null;
   if (!Object.prototype.hasOwnProperty.call(bt, 'combatMode')) bt.combatMode = 'normal';
   if (bt.combatMode !== 'normal' && bt.combatMode !== 'special') return null;
-  const ok = step?.t === 'battle' && step.level === bt.level && lvOf(bt.level) &&
-    Array.isArray(bt.units) && Array.isArray(bt.terrain) && bt.terrain.length === bt.w * bt.h &&
-    typeof bt.rng === 'number' && bt.stage === 'player' && !!bt.vars;
+  const ok = step?.t === 'battle' && step.level === bt.level && playableTurn(bt, lvOf(bt.level));
   if (ok) {
     if (d?.report !== undefined) d.report = readReport(d.report, bt.round);
     if (bt.skillBookLoot !== undefined) bt.skillBookLoot = readSkillBooks(bt.skillBookLoot);
@@ -1869,6 +1931,42 @@ async function initializeSaveStorage() {
   } catch { autoSaveCache = null; }
   await saveStorage.flush();
   await autoBackups.initialize((entry) => entry.battle ? archiveSaveEntry(entry) : null);
+  await migrateRecruitment();
+}
+
+// 只更新校验通过的档位，保留原时间戳、空位、失效档及当前档号。
+async function migrateRecruitment() {
+  if (CAMPAIGN !== SCRIPT || saveStorage.invalidKeys.length) return;
+  const list = structuredClone(saveListCache);
+  const auto = structuredClone(autoSaveCache);
+  let changed = false;
+  for (const entry of list.slots) {
+    if (!entry) continue;
+    try {
+      if (validSave(structuredClone(entry)) && repairRecruits(entry).length) changed = true;
+    } catch { /* 别的档位仍然可用。 */ }
+  }
+  const updateAuto = auto && repairRecruits(auto).length > 0;
+  if (!changed && !updateAuto) return;
+  // 先保存一份独立的加密快照，再更新本地记录。
+  const backup = scopedKey('yjz.recruitment.backup.v1');
+  if (!localStorage.getItem(backup)) {
+    const prior = [SAVE_LIST_KEY, scopedKey(SAVE_KEY), AUTO_SAVE_KEY].map(key => saveStorage.getItem(key));
+    localStorage.setItem(backup, await encryptSaveText(JSON.stringify(prior)));
+  }
+  if (changed) await writeSaveList(list);
+  if (updateAuto) {
+    const previous = saveStorage.getItem(AUTO_SAVE_KEY);
+    try {
+      saveStorage.setItem(AUTO_SAVE_KEY, JSON.stringify(auto));
+      await saveStorage.flush();
+      autoSaveCache = auto;
+    } catch (error) {
+      if (previous) saveStorage.setItem(AUTO_SAVE_KEY, previous);
+      await saveStorage.flush().catch(() => {});
+      throw error;
+    }
+  }
 }
 
 async function writeSaveList(list: SaveList) {
@@ -1894,7 +1992,8 @@ function readSaveList(): SaveList {
   const list = blankList();
   for (let i = 0; i < SAVE_SLOTS; i++) {
     const entry = saveListCache.slots[i];
-    const valid = entry && validSave(entry);
+    let valid: SaveData | null = null;
+    try { valid = entry && validSave(entry); } catch { /* 单个损坏的档位不影响其他档位。 */ }
     list.slots[i] = valid ? { ...valid, at: Number(entry!.at) || Date.now() } : null;
   }
   const last = saveListCache.last;
@@ -1921,7 +2020,8 @@ async function writeAutoSave() {
 const hasSaves = () => !!readAutoSave() || readSaveList().slots.some(Boolean);
 const hasLoadableSaves = () => autoBackups.entries.length > 0 || hasSaves();
 const saveSummary = (e: SaveEntry) => {
-  const where = e.battle ? `${esc(lvOf(e.battle.level)?.name ?? e.battle.level)} · 第${esc(e.battle.round)}回合` : '出兵準備 / 劇情';
+  const lv = e.battle && lvOf(e.battle.level);
+  const where = e.battle && lv ? `${esc(battleLabel(lv))} · 第${esc(e.battle.round)}回合` : '出兵準備 / 劇情';
   const when = new Date(e.at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
   return `${where}<br><span>${esc(e.story.gold)} 金 · ${e.story.party.length} 名武將　${esc(when)}</span>`;
 };
@@ -1932,6 +2032,7 @@ function archiveSaveEntry(entry: Record<string, unknown>): SaveEntry | null {
   const data = { ...entry };
   delete data.at;
   const save = validSave(data as unknown as SaveData);
+  if (save && CAMPAIGN === SCRIPT) repairRecruits(save);
   return save ? { ...save, at } : null;
 }
 
@@ -2014,7 +2115,7 @@ async function writeSlot(i: number): Promise<boolean> {
   const data = currentSaveData();
   if (!data) return false;
   try {
-    const list = readSaveList();
+    const list = { ...saveListCache, slots: saveListCache.slots.slice() };
     list.slots[i] = { ...data, at: Date.now() };
     list.last = i;
     await writeSaveList(list);
@@ -2037,13 +2138,15 @@ function showSaveNotice(text: string) {
 async function quickSave() {
   if (answer || saveListEl()?.hidden === false) return;
   if (!currentSaveData()) return showSaveNotice('当前状态暂不可存档。');
-  showSaveNotice(await writeSlot(0) ? '已快速存入檔一。' : '存档失败，请检查浏览器本地存储。');
+  const free = saveListCache.slots.findIndex(s => !s);
+  if (free < 0) return openSaveList('save');
+  showSaveNotice(await writeSlot(free) ? `已快速存入檔${SLOT_NAMES[free]}。` : '存档失败，请检查浏览器本地存储。');
 }
 
 async function deleteSlot(i: number) {
   if (!Number.isInteger(i) || i < 0 || i >= SAVE_SLOTS) return false;
   try {
-    const list = readSaveList();
+    const list = { ...saveListCache, slots: saveListCache.slots.slice() };
     list.slots[i] = null;
     if (list.last === i) { const next = list.slots.findIndex(Boolean); list.last = next < 0 ? null : next; }
     await writeSaveList(list);
@@ -2075,6 +2178,7 @@ async function loadSlot(entry: SaveEntry | null, button: HTMLButtonElement) {
   if (!entry || (!stagesReady && !(await prepareStages(button)))) return;
   const d = validSave(JSON.parse(JSON.stringify(entry)));
   if (!d) return showSaveNotice('没有可用的存档。');
+  if (CAMPAIGN === SCRIPT) repairRecruits(d);
   closeSaveList();
   if (d.battle) {
     storyRun++;
@@ -2140,7 +2244,12 @@ function renderSaveList() {
     if (file) void importSaves(file);
   });
 }
-function closeSaveList() { const el = saveListEl(); if (el) el.hidden = true; }
+function closeSaveList() {
+  const el = saveListEl();
+  if (el) el.hidden = true;
+  const load = $('screen').querySelector<HTMLButtonElement>('.title-card [data-go="load"]');
+  if (load) load.disabled = !hasLoadableSaves();
+}
 function openSaveList(use: 'save' | 'load') {
   saveMode = use;
   pendingDelete = null;
@@ -2168,12 +2277,18 @@ function openSaveList(use: 'save' | 'load') {
         if (pendingDelete !== i) { pendingDelete = i; return renderSaveList(); }
         void deleteSlot(i).then(() => { pendingDelete = null; renderSaveList(); }); return;
       }
-      if (act === 'write') { void writeSlot(i).then((ok) => { if (ok) closeSaveList(); }); return; }
+      if (act === 'write') {
+        if (saveListCache.slots[i] && !window.confirm(`確認覆蓋檔${SLOT_NAMES[i]}？`)) return;
+        btn.disabled = true;
+        void writeSlot(i).then(ok => { if (ok) closeSaveList(); else btn.disabled = false; });
+        return;
+      }
       if (act === 'read') return void loadSlot(btn.dataset.slot === 'auto' ? readAutoSave() : readSaveList().slots[i], btn);
     });
   }
   el.hidden = false;
   renderSaveList();
+  el.querySelector<HTMLButtonElement>('[data-act="close"]')?.focus({ preventScroll: true });
 }
 
 const battleUnitSizeControl = $('battle-unit-size') as HTMLSelectElement;
@@ -2760,7 +2875,7 @@ function screen(html: string, veil = false, cls = '') {
   el.style.backgroundImage = '';
   el.innerHTML = `<div class="card${cls ? ` ${cls}` : ''}">${html}</div>`;
   el.hidden = false;
-  (el.querySelector('button') as HTMLElement | null)?.focus();
+  el.querySelector<HTMLButtonElement>('button')?.focus();
 }
 $('screen').addEventListener('click', async (e) => {
   const btn = (e.target as HTMLElement).closest('button');
@@ -2834,19 +2949,23 @@ function openGuide(levelId?: string) {
     ? currentBattle.units.filter((unit) => unit.slot >= 15 && unit.on)
     : levelData.units.filter((unit) => unit.slot >= 15 && !unit.off);
   const commander = enemies.find((unit) => unit.commander);
-  const objective = currentBattle?.objective || guide.goal || '击破敌军主将';
+  const objective = currentBattle?.objective || levelData.goal || guide.goal || '击破敌军主将';
   const el = $('guide');
+  const hints = campaignHints(levelData, currentBattle);
+  const details = hints.length ? '<details class="guide-hints"><summary>招募、宝物与剧情提示（点击展开）</summary>' +
+    '<ul class="guide-duels">' + hints.map(([title, text]) =>
+      `<li><b>${esc(title)}</b><span>${esc(text)}</span></li>`).join('') + '</ul></details>' : '';
   const duels = guide.duels.length
     ? `<ul class="guide-duels">${guide.duels.map((duel) =>
       `<li><b>${esc(duel.a)}　VS　${esc(duel.b)}</b><span>${esc(duel.trigger)}</span></li>`).join('')}</ul>`
     : '<p class="guide-empty">关卡资料未收录单挑事件；按当前胜利目标推进即可。</p>';
   el.innerHTML = '<section class="card guide-card" role="dialog" aria-modal="true" aria-labelledby="guide-title">' +
-    `<div class="guide-head"><h1 id="guide-title">${esc(guide.name)}・攻略</h1>` +
+    `<div class="guide-head"><h1 id="guide-title">${esc(battleLabel(levelData))}・攻略</h1>` +
     '<button class="btn guide-close" data-guide="close" aria-label="关闭攻略">✕</button></div>' +
     `<p class="guide-objective"><b>胜利目标</b><span>${esc(objective)}</span></p>` +
-    `<p class="guide-limit">${currentBattle ? `当前第 ${currentBattle.round} 回合　` : ''}回合上限：${guide.turnLimit}</p>` +
+    `<p class="guide-limit">${currentBattle ? `当前第 ${currentBattle.round} 回合　` : ''}回合上限：${turnBudget(levelData,currentBattle?.vars ?? story.flags)}</p>` +
     `<p class="guide-enemy">敌军 ${enemies.length} 队${commander ? `；主将：${esc(commander.name)}` : ''}</p>` +
-    '<h2>本关单挑</h2>' + duels +
+    details + '<h2>本关单挑</h2>' + duels +
     (guide.duels.length ? '<p class="guide-note">单挑按列表条件触发；让指定武将与对手相邻，或满足所列剧情条件。</p>' : '') +
     '</section>';
   el.hidden = false;
@@ -2863,18 +2982,20 @@ function openGuide(levelId?: string) {
 function showBrief(levelId: string) {
   mode = 'over';
   const lv = lvOf(levelId)!;
-  const deploy = story.deploy.length ? story.deploy : defaultDeploy(levelId, story.party, story.roster);
+  const deploy = lineup(lv, story.deploy.length ? story.deploy : defaultDeploy(levelId, story.party, story.roster));
   const who = deploy.map((id) => officers[id]?.name ?? id).join('、') || '—';
-  const lose = '主將撤退，或超過回合上限';
+  const lose = levelId === 'c3_s2_b6' ? '劉備撤退' :
+    levelId === 'c3_s4_b0' ? '關羽未能突圍將進入陣亡劇情' :
+    /^c4_s1_b[23]/.test(levelId) ? '主將撤退或超時將轉入奇襲失敗路線' : '主將撤退，或超過回合上限';
   // 敌情：开战就在场的敌军有几队、主将是谁（增援组不算在里面）
   const foes = lv.units.filter((u) => u.slot >= 15 && !u.off);
   const boss = foes.find((u) => u.commander);
-  const intel = `敵軍 ${foes.length} 隊${boss ? `・主將 ${boss.name}` : ''}　回合上限 ${lv.turnLimit}`;
+  const intel = `敵軍 ${foes.length} 隊${boss ? `・主將 ${boss.name}` : ''}　回合上限 ${turnBudget(lv,story.flags)}`;
   screen(
-    `<h1 style="font-size:24px;line-height:28px">${esc(lv.name)}</h1>` +
+    `<h1 style="font-size:24px;line-height:28px">${esc(battleLabel(lv))}</h1>` +
     `<ul><li>勝利：${esc(lv.goal || '擊破敵軍主將')}</li><li>失敗：${esc(lose)}</li><li>出征：${esc(who)}</li>` +
     `<li>敵情：${esc(intel)}</li></ul>` +
-    '<p class="sub" style="margin:0">左键选择部队、移动、下令；右键或 Esc 取消；方向键卷动地图；回车结束回合。</p>' +
+    '<p class="sub" style="margin:0">左键选择部队，方向键选格，空格或回车确认，Esc 或右键返回，N 换将，E 结束回合，S 存档。</p>' +
     '<div class="row"><button class="btn" data-go="guide">本关攻略</button><button class="btn" data-go="deploy">部隊配置</button></div>');
 }
 
@@ -2883,9 +3004,10 @@ function showBrief(levelId: string) {
 function showDeploy(levelId: string) {
   mode = 'over';
   const lv = lvOf(levelId)!;
-  const order = [...(story.deploy.length ? story.deploy : defaultDeploy(levelId, story.party, story.roster))];
+  const order = lineup(lv, story.deploy.length ? story.deploy : defaultDeploy(levelId, story.party, story.roster));
   const slots = lv.deploy?.slots ?? [];
-  const placed: Record<string, [number, number]> = {};
+  const fixed = lv.deploy?.fixed ?? {};
+  const placed: Record<string, [number, number]> = { ...fixed };
   const el = $('screen');
   const at = (x: number, y: number) => Object.keys(placed).find((k) => placed[k][0] === x && placed[k][1] === y);
   const next = () => order.find((k) => !placed[k]);
@@ -2908,19 +3030,19 @@ function showDeploy(levelId: string) {
     el.className = '';
     const marks = slots.map(([x, y]) => {
       const who = at(x, y);
-      return `<button class="cell${who ? ' on' : ''}" data-cell="${x},${y}" style="left:${px(x)}px;top:${py(y)}px;width:${size}px;height:${size}px">` +
+      return `<button class="cell${who ? ' on' : ''}" ${who && fixed[who] ? 'disabled title="劇情固定位"' : ''} data-cell="${x},${y}" style="left:${px(x)}px;top:${py(y)}px;width:${size}px;height:${size}px">` +
         `${who ? `<b>${esc(officers[who]?.name ?? who)}</b>` : ''}</button>`;
     }).join('');
     const left = next();
-    el.innerHTML = `<div class="card deploy"><h1 style="font-size:18px;line-height:22px">${esc(lv.name)}・部隊配置</h1>` +
-      `<p class="sub">${left ? `點藍色格擺放「${esc(officers[left]?.name ?? left)}」，點已擺好的部隊收回。` : '全軍配置完畢。'}　${Object.keys(placed).length}/${order.length}</p>` +
+    el.innerHTML = `<div class="card deploy"><h1 style="font-size:18px;line-height:22px">${esc(battleLabel(lv))}・部隊配置</h1>` +
+      `<p class="sub">${left ? `點藍格放置「${esc(officers[left]?.name ?? left)}」，金格可收回，紅格固定。` : '全軍配置完畢。'}　${Object.keys(placed).length}/${order.length}</p>` +
       `<div class="deploy-body"><div class="grid" style="background-image:url(/assets/${lv.map});background-size:${lv.w * size}px ${lv.h * size}px;background-position:${bgx}px ${bgy}px">${marks}</div>` +
       `<div class="queue">${order.map((id) => `<div class="row${placed[id] ? ' on' : ''}"><span>${esc(officers[id]?.name ?? id)}</span>` +
-        `<i>${placed[id] ? `${placed[id][0]},${placed[id][1]}` : '未配置'}</i></div>`).join('')}</div></div>` +
+        `<i>${fixed[id] ? '固定 ' : ''}${placed[id] ? `${placed[id][0]},${placed[id][1]}` : '未配置'}</i></div>`).join('')}</div></div>` +
       `<div class="row end"><button class="btn" data-go="auto">自動配置</button>` +
       `<button class="btn" data-go="battle"${Object.keys(placed).length === order.length ? '' : ' disabled'}>開始</button></div>`;
     el.hidden = false;
-    (el.querySelector('[data-go="battle"]') as HTMLElement | null)?.focus();
+    el.querySelector<HTMLElement>('[data-go="battle"]:enabled, .cell:not(.on):enabled')?.focus();
   };
   render();
   el.onclick = (e) => {
@@ -2930,6 +3052,7 @@ function showDeploy(levelId: string) {
     if (cell) {
       const [x, y] = cell.split(',').map(Number);
       const who = at(x, y);
+      if (who && fixed[who]) return;
       if (who) delete placed[who];
       else {
         const k = next();
@@ -2938,7 +3061,7 @@ function showDeploy(levelId: string) {
     }
     if (go === 'auto') {
       for (const k of Object.keys(placed)) delete placed[k];
-      order.forEach((k, i) => { const s = slots[i]; if (s) placed[k] = s; });
+      Object.assign(placed, arrange(lv.deploy,order));
     }
     if (go === 'battle') {
       el.onclick = null;
@@ -2964,7 +3087,7 @@ function showResult() {
   mode = 'over';
   renderTurn();
   const lv = levelOf(b);
-  const t = tally(b, { reward: lv.reward, turnLimit: lv.turnLimit, before: levelBeforeBattle() });
+  const t = tally(b, { reward: lv.reward, turnLimit: turnBudget(lv,b.vars), before: levelBeforeBattle() });
   const music = resultBgm(t.won);
   if (music) playBgm(music, true); // 败北曲立刻压上；胜利保持战斗曲，剧本接手
   const step = currentStep(CAMPAIGN, story) as Extract<Shown, { t: 'battle' }> | null;
@@ -2981,7 +3104,7 @@ function showResult() {
       SKILL_IDS.filter((id) => !!b.skillBookLoot?.[id]).map((id) => `${esc(PASSIVE_SKILLS[id].name)} ×${b.skillBookLoot![id]}`).join('、') + '</p>' : '';
   const tail = t.won
     ? `歷時 ${t.rounds} 回合<em>軍資 ${story.gold} → ${story.gold + t.gold}</em>`
-    : `歷時 ${t.rounds} 回合<em>上限 ${lv.turnLimit} 回合</em>`;
+    : `歷時 ${t.rounds} 回合<em>上限 ${turnBudget(lv,story.flags)} 回合</em>`;
   screen(
     `<h1 class="${t.won ? '' : 'lost'}">${t.won ? '勝利' : '敗北'}</h1><p class="sub">${esc(b.reason)}</p>` +
     money + battleLoot +
@@ -3020,14 +3143,18 @@ function begin(d: Battle | null, slots?: Record<string, [number, number]>, saved
     combatMode = b.combatMode;
     syncCombatModeButton();
     try { localStorage.setItem(COMBAT_MODE_KEY, combatMode); } catch { /* 本次读档仍以战斗字段为准 */ }
-    restoreBattleControl(b);
+    restoreBattleControl(b, story.roster);
+    if (b.level.startsWith('c4_s1_b3') && b.vars.raidRounds == null) {
+      const previous = story.victories?.find(v => v.level.startsWith('c4_s1_b2'));
+      if (previous) b.vars.raidRounds = story.flags.raidRounds = previous.rounds;
+    }
   }
   else {
     if (!step) throw new Error('流程没有停在战斗上');
     const lv = lvOf(step.level)!;
-    const deploy = story.deploy.length ? story.deploy : defaultDeploy(step.level, story.party, story.roster);
+    const deploy = lineup(lv, story.deploy.length ? story.deploy : defaultDeploy(step.level, story.party, story.roster));
     if (lv.deploy) story.lastDeploy = deploy.slice(0, lv.deploy.max);
-    ({ b, evs } = newBattle(lv, SEED(), story.roster, { deploy, flags: story.flags, slots, combatMode }));
+    ({ b, evs } = newBattle(lv, SEED(), allyProfiles(story, lv.id), { deploy, flags: story.flags, slots, combatMode }));
   }
   const lv = levelOf(b);
   shown = inspected = sel = pick = null;
@@ -3104,14 +3231,14 @@ const syncScriptButton = () => {
 const toggleScriptMode = () => { toggleScript(); syncScriptButton(); playSfx('confirm', 0.75); };
 const cycleAnimSpeed = () => {
   animSpeedIndex = (animSpeedIndex + 1) % ANIM_SPEEDS.length;
-  localStorage.setItem(ANIM_SPEED_KEY, String(ANIM_SPEEDS[animSpeedIndex].v));
+  remember(ANIM_SPEED_KEY, String(ANIM_SPEEDS[animSpeedIndex].v));
   scene.setAnimSpeed(ANIM_SPEEDS[animSpeedIndex].v);
   syncSpeedButton();
   playSfx('confirm', 0.75);
 };
 const toggleCameraFollow = () => {
   cameraFollow = !cameraFollow;
-  localStorage.setItem(CAMERA_FOLLOW_KEY, cameraFollow ? '1' : '0');
+  remember(CAMERA_FOLLOW_KEY, cameraFollow ? '1' : '0');
   scene.setCameraFollow(cameraFollow);
   syncCameraButton();
   playSfx('confirm', 0.75);
@@ -3135,7 +3262,7 @@ const sysButtons: [string, string, () => void][] = [
   [scriptLabel(), 'script-toggle', toggleScriptMode],
   ['本关攻略', 'guide-toggle', () => openGuide()],
   ['技能介绍', 'skill-guide-toggle', openSkillGuide],
-  ['胜利条件', '', () => void talk('', `胜利：${b.objective}。失败：主将撤退，或 ${levelOf(b).turnLimit} 回合内未能取胜。`)],
+  ['胜利条件', '', () => void talk('', `胜利：${b.objective}。失败：主将撤退，或 ${turnBudget(levelOf(b),b.vars)} 回合内未能取胜。`)],
   ['全军撤退', '', async () => {
     if (mode !== 'idle') return;
     mode = 'busy';
@@ -3176,20 +3303,61 @@ initScript();
 document.addEventListener('keydown', (e) => {
   if (isSupportOpen() || moreDialog.open || modePicker.open || skillBooksDialog.open || unitSkillDialog.open || reportDialog.open) return;
   if (e.key === 'Escape' && guideOpen) return closeGuide();
-  if (e.key === 'Escape' && saveListEl()?.hidden === false) return closeSaveList();
+  if (saveListEl()?.hidden === false) {
+    if (e.key === 'Escape' && !e.isComposing) closeSaveList();
+    return;
+  }
   if (e.key === 'Escape' && trainerOpen) return closeTrainer();
   if (gateOpen || trainerOpen || guideOpen) return; // 浮层打开时不把按键传给战场
+  if (e.isComposing || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && (active.isContentEditable || active.closest('input,textarea,select'))) return;
   const key = e.key.toLowerCase();
-  if ((key === 's' || key === 'n') && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    const target = e.target;
-    if (e.repeat || e.isComposing || target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select'))) return;
-    if (key === 'n') return selectNextUnit();
-    e.preventDefault();
-    return quickSave();
+  const confirm = key === 'enter' || key === ' ';
+  const dx = Number(key === 'arrowright') - Number(key === 'arrowleft');
+  const dy = Number(key === 'arrowdown') - Number(key === 'arrowup');
+  if (key === 'escape') {
+    if (!e.repeat) cancel();
+    return;
   }
-  if (e.key === 'Escape') cancel();
-  else if ((e.key === 'Enter' || e.key === ' ') && answer && !$('talk').querySelector('.ask')) answer(0); // 键盘翻对话
-  else if (e.key === 'Enter' && !answer && mode === 'idle' && !(document.activeElement instanceof HTMLButtonElement)) void endTurn();
+  if (answer || mode === 'menu') {
+    const panel = answer ? $('talk') : $('menu');
+    const choices = Array.from(panel.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
+    if (!confirm && !dx && !dy) return;
+    e.preventDefault();
+    if (confirm && e.repeat) return;
+    if (!choices.length) {
+      if (confirm && answer && !aside) answer(0);
+      return;
+    }
+    const i = choices.findIndex(btn => btn === active);
+    if (confirm) {
+      if (i >= 0) choices[i].click();
+      else choices[0].focus();
+    } else choices[i < 0 ? 0 : (i + dx + dy + choices.length) % choices.length].focus();
+    return;
+  }
+  if (key === 's' || key === 'n') {
+    e.preventDefault();
+    if (!e.repeat) return key === 'n' ? selectNextUnit() : void quickSave();
+    return;
+  }
+  if (!b || !scene?.canPan() || b.stage !== 'player') return;
+  if (key === 'e' && mode === 'idle') {
+    e.preventDefault();
+    if (!e.repeat) void endTurn();
+    return;
+  }
+  if (!confirm && !dx && !dy) return;
+  if (active === minimap || (confirm && active instanceof HTMLElement && active.closest('button,summary,a[href]'))) return;
+  e.preventDefault();
+  if (confirm && e.repeat) return;
+  const origin = scene.keyboardCell ?? sel ?? inspected ?? b.units.find(u => canCommand(b, u)) ?? b.units.find(u => u.on && friendly(u.slot));
+  if (!origin) return;
+  const x = Math.max(0, Math.min(b.w - 1, origin.x + dx));
+  const y = Math.max(0, Math.min(b.h - 1, origin.y + dy));
+  scene.locateCell(x, y);
+  if (confirm) void onCell(x, y, true);
 });
 
 const game = new Phaser.Game({
@@ -3248,7 +3416,8 @@ function closeTouchSystem() {
 }
 const enemySpeeds = [{ label: '跟随移动速度', rate: 1 }, { label: '二倍速', rate: 0.5 }, { label: '瞬时', rate: 0 }];
 const enemySpeedKey = 'yjz.enemy-speed';
-let enemySpeed = Math.max(0, enemySpeeds.findIndex(s => s.label === localStorage.getItem(enemySpeedKey)));
+const savedEnemySpeed = preference(enemySpeedKey);
+let enemySpeed = Math.max(0, enemySpeeds.findIndex(s => s.label === savedEnemySpeed));
 const syncEnemySpeed = () => { $('enemy-speed').textContent = `敌军演出 · ${enemySpeeds[enemySpeed].label}`; };
 $('enemy-speed').onclick = () => {
   enemySpeed = (enemySpeed + 1) % enemySpeeds.length;

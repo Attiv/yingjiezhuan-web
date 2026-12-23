@@ -13,7 +13,7 @@ describe('出征記憶', () => {
     const members = [...party, 'zhao_yun', 'tao_qian'];
     const last = ['sun_qian', 'tao_qian', 'liu_bei', 'liu_bei', 'zhao_yun'];
     const rules = level(first)!.deploy!;
-    expect(defaultDeploy(first, members)).toEqual(['guan_yu', 'zhang_fei', 'zhao_yun']);
+    expect(defaultDeploy(first, members)).toEqual(['guan_yu', 'zhang_fei', 'liu_bei']);
     expect(recallDeploy(last, members, rules)).toEqual(['guan_yu', 'zhang_fei', 'liu_bei']);
     expect(recallDeploy(last, members, { ...rules, required: [] })).toEqual(['liu_bei', 'zhao_yun']);
     expect(recallDeploy(last, members, { ...rules, required: [], slots: rules.slots.slice(0, 1) })).toEqual(['liu_bei']);

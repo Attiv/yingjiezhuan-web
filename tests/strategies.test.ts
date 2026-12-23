@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { aidResult, battleFeedback } from '../src/battle-report';
+import { sfxOf } from '../src/sfx-map';
 import { STRATEGIES, strategyName, strategySpec } from '../src/data/strategies';
 import { knownStrategies, maxHp, maxMp, rand } from '../src/rules/core';
 import { bySlot } from '../src/rules/core';
 import { conditionRecovery } from '../src/rules/combat';
-import { aiStep, castTargets, doCast, doCastAll, doItem, doItemAll, itemTargets, newBattle, type Level, type UnitInit } from '../src/rules/turn';
+import { aiStep, castTargets, doCast, doCastAll, doItem, doItemAll, endPhase, itemTargets, newBattle, type Level, type UnitInit } from '../src/rules/turn';
 import type { Battle, Ev } from '../src/rules/types';
 import { ITEM_SPEC, specOf } from '../src/data/items';
 
@@ -190,6 +192,87 @@ describe('回复策略', () => {
     expect(bySlot(b, 2)!.hp).toBeGreaterThan(100);
     // 群体补给：一份 8 点经验，不是每个目标各算一次
     expect(evs.filter((e) => e.t === 'exp')).toHaveLength(1);
+  });
+});
+
+describe.each(['normal', 'special'] as const)('混乱期间的自动行动 · %s', combatMode => {
+  it.each([[0, 1, 15], [3, 2, 16], [0, 1, 17]])('兵种 %i 在距离 %i 被策略 %i 命中，未恢复时跳过行动，恢复后仍能出手', (cls, distance, id) => {
+    let skipped = 0, recovered = 0;
+    for (let seed = 1; seed <= 20; seed++) {
+      const { b } = newBattle(level([
+        unit(0, 15, 80, 2, 2, { int: 100 }),
+        unit(15, cls, 25, 2, 2 + distance, { lead: 80, int: 30, mode: 1 }),
+      ]), seed, {}, { combatMode });
+      const [caster, foe] = b.units;
+      doCast(b, 0, id, 15);
+      if (!foe.confused) continue;
+      endPhase(b);
+      const phase = aiStep(b);
+      const ready = !foe.confused;
+      expect(phase.some(e => e.t === 'confuse' && e.slot === 15 && !e.on)).toBe(ready);
+      const hp = caster.hp;
+      const events = aiStep(b);
+      if (ready) {
+        recovered++;
+        expect(events.some(e => (e.t === 'hit' || e.t === 'block') && e.a === 15 ||
+          e.t === 'castbegin' && e.slot === 15), JSON.stringify(events)).toBe(true);
+      } else {
+        skipped++;
+        expect(events.some(e => ['move', 'castbegin', 'hit', 'block'].includes(e.t))).toBe(false);
+        expect(caster.hp).toBe(hp);
+        expect(b.stage).toBe('player');
+      }
+    }
+    expect(skipped).toBeGreaterThan(0);
+    expect(recovered).toBeGreaterThan(0);
+  });
+
+  it('混乱友军不攻击，队列中的下一支友军仍可行动', () => {
+    const { b } = newBattle(level([
+      unit(0, 0, 25, 0, 0), unit(1, 0, 25, 2, 1, { mode: 1 }),
+      unit(2, 0, 25, 2, 3, { mode: 1 }), unit(15, 0, 25, 2, 2),
+    ]), 2, {}, { combatMode });
+    bySlot(b, 1)!.confused = true;
+    endPhase(b);
+    expect(b.queue).toEqual([1, 2]);
+    expect(aiStep(b).find(e => e.t === 'hit' || e.t === 'block')).toMatchObject({ a: 2, d: 15 });
+  });
+});
+
+describe('混乱的战报与飘字', () => {
+  it('策略书首次命中与重复命中只各提示一次，不播放回复音', () => {
+    const b = start([
+      unit(0, 0, 20, 2, 2, { items: [43] }), unit(1, 0, 20, 3, 3, { items: [43] }),
+      unit(15, 0, 25, 2, 3),
+    ]);
+    for (const [slot, text] of ['陷入混乱', '仍在混乱'].entries()) {
+      const events = battleFeedback(doItem(b, slot, 43, 15));
+      const aid = events.find(e => e.t === 'aid')!;
+      expect(aidResult(aid)).toBe(text);
+      expect(aidResult(aid, true)).toBe(text);
+      expect(events.map(e => sfxOf(e, b)).filter(Boolean)).toEqual(['confuse']);
+    }
+  });
+
+  it('多目标分别显示命中、识破与持续混乱，不能吞掉独立的恢复事件', () => {
+    const aid = { t: 'aid', a: 0, id: 17, ok: true, hp: 0, morale: 0 } as const;
+    const events = battleFeedback([
+      { t: 'confuse', slot: 15, on: true }, { ...aid, d: 15 },
+      { ...aid, d: 16, ok: false }, { ...aid, d: 17 },
+      { t: 'confuse', slot: 15, on: false },
+    ]);
+    expect(events.filter(e => e.t === 'aid').map(e => aidResult(e))).toEqual(['陷入混乱', '识破', '仍在混乱']);
+    expect(events.at(-1)).toEqual({ t: 'confuse', slot: 15, on: false });
+  });
+
+  it('激励解除混乱，即使士气已满也需要说明恢复结果', () => {
+    const events = battleFeedback([
+      { t: 'confuse', slot: 1, on: false },
+      { t: 'aid', a: 0, d: 1, id: 21, ok: true, hp: 0, morale: 0 },
+    ]);
+    const aid = events.find(e => e.t === 'aid')!;
+    expect(aidResult(aid)).toBe('恢复秩序');
+    expect(aidResult(aid, true)).toBe('恢复秩序');
   });
 });
 
@@ -421,4 +504,13 @@ describe('策略书与爆彈', () => {
     expect(bySlot(b, 15)!.hp).toBeLessThanOrEqual(3650);
     expect(specOf(33)!.strategyId).toBe(36);
   });
+});
+
+it('廉价焦热书攻击高智力敌人时伤害不能下溢变成一击必杀',()=>{
+  const b=start([unit(0,0,20,2,2,{items:[40]}),unit(15,0,99,2,3,{int:100})]);
+  b.weather=0;
+  const target=bySlot(b,15)!;
+  const hp=target.hp;
+  doItem(b,0,40,15);
+  expect(hp-target.hp).toBe(1);
 });

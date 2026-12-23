@@ -18,9 +18,15 @@ describe('关卡攻略数据', () => {
     ]);
   });
 
+  it('广川跨脚本单挑也显示在本关攻略里', () => {
+    expect(battleGuide('c1_s0_b4')?.duels).toEqual([
+      expect.objectContaining({ a:'關羽', b:'逢紀', trigger:'關羽与逢紀相邻时' }),
+    ]);
+  });
+
   it('没有登记单挑的关卡仍提供攻略基础信息', () => {
-    expect(battleGuide('c1_s0_b4')).toMatchObject({
-      name: '廣川之戰',
+    expect(battleGuide('c1_s2_b3')).toMatchObject({
+      name: '泰山之戰',
       turnLimit: expect.any(Number),
       duels: [],
     });

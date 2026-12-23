@@ -1,6 +1,40 @@
+import { strategySpec } from './data/strategies';
 import { bySlot, friendly, maxHp } from './rules/core';
 import type { Level } from './rules/turn';
 import type { Battle, Ev, Unit } from './rules/types';
+
+type Aid = Extract<Ev, { t: 'aid' }>;
+
+/** 把同一目标的状态变化和施策结果合成一次反馈，保留原始规则事件供战斗逻辑使用。 */
+export function battleFeedback(events: Ev[]): Ev[] {
+  const out: Ev[] = [];
+  for (const ev of events) {
+    if (ev.t === 'aid' && ev.ok) {
+      const prev = out.at(-1);
+      if (prev?.t === 'confuse' && prev.slot === ev.d) {
+        out.pop();
+        out.push({ ...ev, confusion: prev.on ? 'new' : 'cleared' });
+        continue;
+      }
+      if (strategySpec(ev.id)?.effects.some(e => e.type === 'status' && e.status === 'confused')) {
+        out.push({ ...ev, confusion: 'ongoing' });
+        continue;
+      }
+    }
+    out.push(ev);
+  }
+  return out;
+}
+
+export function aidResult(ev: Aid, floating = false): string {
+  if (!ev.ok) return '识破';
+  const status = ev.confusion === 'new' ? '陷入混乱' : ev.confusion === 'ongoing' ? '仍在混乱' :
+    ev.confusion === 'cleared' ? '恢复秩序' : '';
+  const hp = ev.hp ? `兵力 +${ev.hp}` : '';
+  const morale = ev.morale ? `士气 ${ev.morale > 0 ? '+' : ''}${ev.morale}` : '';
+  if (floating) return status || (ev.hp ? `+${ev.hp}` : morale) || '无变化';
+  return [hp, morale, status].filter(Boolean).join('，') || '毫无变化';
+}
 
 export interface ReportLine {
   round: number;

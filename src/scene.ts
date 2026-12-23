@@ -4,6 +4,7 @@ import {
   type Neighbours, type OpaqueBounds, DEFAULT_BATTLE_ATTACK_RATE, DEFAULT_BATTLE_HP_PLACEMENT, DEFAULT_BATTLE_UNIT_SIZE,
   type BattleAttackRate, type BattleHpPlacement, type BattleUnitSize,
 } from './battle-display';
+import { aidResult } from './battle-report';
 import { facesLeft } from './facing';
 import { drawBattleMeter, HP_TEAM } from './battle-meter';
 import { gridOfficer, shotOf, shotPose, type Shot } from './grid-officers';
@@ -89,6 +90,7 @@ export class BattleScene extends Phaser.Scene {
   onCancel: () => void = () => {};
   canPan: () => boolean = () => true;
   onCameraChange: () => void = () => {};
+  private confusionMarks = new Map<number, Phaser.GameObjects.Text>();
   private tokens = new Map<number, Phaser.GameObjects.Image>();
   manifest: Manifest = {};
   private ready = new Map<Actor, string>(); // 图集已装好、帧表查过的演员 → 贴图键
@@ -109,7 +111,7 @@ export class BattleScene extends Phaser.Scene {
   private marks!: Phaser.GameObjects.Graphics;
   private officerMarks!: Phaser.GameObjects.Graphics;
   private cursor!: Phaser.GameObjects.Graphics;
-  private keys!: Phaser.Types.Input.Keyboard.CursorKeys;
+  keyboardCell?: { x: number; y: number };
   private cameraFollow = true;
   private pointerOnCanvas = false;
   private pointerX = 0;
@@ -142,7 +144,6 @@ export class BattleScene extends Phaser.Scene {
     this.marks = this.add.graphics().setDepth(1);
     this.officerMarks = this.add.graphics().setName('board-officer-marks').setDepth(1.8);
     this.cursor = this.add.graphics().setDepth(1.5);
-    this.keys = this.input.keyboard!.createCursorKeys();
     this.input.mouse?.disableContextMenu();
     const canvas = this.game.canvas;
     const position = (e: PointerEvent) => {
@@ -150,6 +151,7 @@ export class BattleScene extends Phaser.Scene {
       return { x: (e.clientX - r.left) * this.viewW / r.width, y: (e.clientY - r.top) * this.viewH / r.height };
     };
     const down = (e: PointerEvent) => {
+      this.keyboardCell = undefined;
       if (e.button === 2) { this.clearGesture(); return this.onCancel(); }
       if (this.gesture || (e.pointerType === 'mouse' && e.button !== 0)) return;
       const p = position(e);
@@ -159,7 +161,7 @@ export class BattleScene extends Phaser.Scene {
       canvas.setPointerCapture(e.pointerId);
     };
     const move = (e: PointerEvent) => {
-      if (this.gesture && this.gesture.id !== e.pointerId) return;
+      if (this.keyboardCell || (this.gesture && this.gesture.id !== e.pointerId)) return;
       const p = position(e);
       this.trackPointer(p.x, p.y, e.pointerType !== 'mouse');
       const g = this.gesture;
@@ -221,13 +223,6 @@ export class BattleScene extends Phaser.Scene {
 
   update(_time: number, delta: number) {
     const cam = this.cameras.main;
-    const step = 8 * RES * delta / 16.67;
-    if (this.canPan()) {
-      if (this.keys.left.isDown) cam.scrollX -= step;
-      if (this.keys.right.isDown) cam.scrollX += step;
-      if (this.keys.up.isDown) cam.scrollY -= step;
-      if (this.keys.down.isDown) cam.scrollY += step;
-    }
     const edge = 28;
     const atEdge = this.pointerX < edge || this.pointerX > this.viewW - edge || this.pointerY < edge || this.pointerY > this.viewH - edge;
     if (this.pointerOnCanvas && !this.pointerTouch && !this.gesture && atEdge && !this.autoFollowing && this.canPan() && !this.overlayBlocksEdgeScroll()) {
@@ -401,6 +396,7 @@ export class BattleScene extends Phaser.Scene {
   async setBattle(b: Battle) {
     this.clearGesture();
     this.pointerOnCanvas = false;
+    this.keyboardCell = undefined;
     this.b = b;
     this.tweens.killAll();
     this.moving.clear();
@@ -442,6 +438,8 @@ export class BattleScene extends Phaser.Scene {
     this.map = this.add.image(0, 0, mapKey).setOrigin(0).setDisplaySize(b.w * CELL, b.h * CELL);
     this.tokens.forEach((s) => s.destroy());
     this.tokens.clear();
+    this.confusionMarks.forEach(mark => mark.destroy());
+    this.confusionMarks.clear();
     this.hoverCell = '';
     this.cursor.clear();
     this.marks.clear();
@@ -622,6 +620,20 @@ export class BattleScene extends Phaser.Scene {
     };
   }
 
+  /** 只在状态事件播到时更新角标，读档或跳过动画时由 syncUnit 校准。 */
+  private showConfusion(slot: number, on: boolean) {
+    const mark = this.confusionMarks.get(slot);
+    if (!on) {
+      mark?.destroy();
+      this.confusionMarks.delete(slot);
+    } else if (!mark) {
+      const badge = this.add.text(0, 0, convert('亂'), {
+        ...FONT, fontSize: '28px', color: '#fff6d9', backgroundColor: '#572686', strokeThickness: 2,
+      }).setOrigin(0.5).setDepth(7.4).setVisible(false);
+      this.confusionMarks.set(slot, badge);
+    }
+  }
+
   /** 特殊模式的兵力条采用演出中的兵力，而不是已预先结算的规则状态。 */
   private drawOfficerMarks() {
     const g = this.officerMarks;
@@ -637,6 +649,14 @@ export class BattleScene extends Phaser.Scene {
       const token = this.tokens.get(u.slot);
       const actor = this.gridCombat ? this.gridActorsAtImpact.get(u.slot) : undefined;
       const s = actor ?? token;
+      const mark = this.confusionMarks.get(u.slot);
+      if (mark) {
+        mark.setVisible(!!s?.visible && !!s.alpha);
+        if (s?.visible) {
+          const side = this.gridCombat && this.hpPlacement === 'above' ? 1 : -1;
+          mark.setPosition(Math.round(s.x + CELL * .27), Math.round(s.y + side * CELL * .22)).setAlpha(s.alpha);
+        }
+      }
       if (!s?.visible || !s.alpha) continue;
       const x = Math.round(s.x);
       if (!this.gridCombat) {
@@ -810,6 +830,7 @@ export class BattleScene extends Phaser.Scene {
     this.drawOfficerMarks();
   }
   private syncUnit(u: Unit) {
+    this.showConfusion(u.slot, u.on && u.confused);
     const done = u.acted && this.b.stage === 'player' && u.mode === 7;
     const s = this.paintToken(this.tk(u.slot), u, done).setPosition(mid(u.x), mid(u.y)).setDepth(2 + u.y / 100).setVisible(u.on).setAlpha(1);
     s.setAngle(u.confused ? -16 : 0).setFlipX(this.mirror && !s.texture.key.startsWith('actor:caocao/') && facesLeft(this.b, u)).setTintMode(Phaser.TintModes.MULTIPLY);
@@ -821,7 +842,9 @@ export class BattleScene extends Phaser.Scene {
 
   /** 面板或键盘选人时，让金框和地形情报跟到选中的格。 */
   locateCell(x: number, y: number) {
-    // 下一次指针事件会重新启用悬停，避免旧鼠标坐标在下一帧抢回金框。
+    // 键盘选格后只有点击才交还指针控制权。
+    this.keyboardCell = { x, y };
+    if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur();
     this.pointerOnCanvas = false;
     void this.focus(x, y, true);
     this.hover(x, y);
@@ -1387,6 +1410,10 @@ export class BattleScene extends Phaser.Scene {
         this.refreshFormation();
         break;
       case 'recover':
+        if (ev.stillConfused) {
+          await this.float(unit(ev.slot), '仍在混乱', '#ffcf55');
+          break;
+        }
         this.hp.set(ev.slot, this.hpOf(ev.slot) + ev.hp);
         await Promise.all([this.sparkle(unit(ev.slot), GREEN), this.float(unit(ev.slot), ev.hp ? `+${ev.hp}` : `士气+${ev.morale}`, '#00ba75')]);
         break;
@@ -1396,29 +1423,33 @@ export class BattleScene extends Phaser.Scene {
         if (ev.ok) this.hp.set(d.slot, this.hpOf(d.slot) + ev.hp);
         await this.focus(d.x, d.y);
         if (ev.ok) {
-          const label = ev.hp ? `+${ev.hp}` : ev.morale ? `士气${ev.morale > 0 ? '+' : ''}${ev.morale}` : '回復';
-          const bright = ev.hp > 0 || ev.morale > 0;
-          await Promise.all([this.castHit(d, ev.id, true), this.float(d, label, bright ? '#00ba75' : '#8acfff')]);
+          if (ev.confusion) this.showConfusion(ev.d, ev.confusion !== 'cleared');
+          const bright = ev.confusion === 'cleared' || ev.hp > 0 || ev.morale > 0;
+          await Promise.all([this.castHit(d, ev.id, true), this.float(d, aidResult(ev, true), bright ? '#00ba75' : '#8acfff')]);
         } else await this.float(d, '识破', '#8acfff');
         break;
       }
       case 'confuse': {
+        this.showConfusion(ev.slot, ev.on);
         const s = this.tk(ev.slot);
         if (ev.on) void this.puff('twirl_01', s.x, s.y - 30, PURPLE, { scale: 0.3 }, { angle: 360, alpha: 0 }, 700);
-        await this.float(unit(ev.slot), ev.on ? '混乱' : '恢复', '#8acfff');
+        await this.float(unit(ev.slot), ev.on ? '陷入混乱' : '恢复秩序', ev.on ? '#8acfff' : '#00ba75');
         break;
       }
       case 'exp':
         if (ev.levels) await Promise.all([this.sparkle(unit(ev.slot), GOLD), this.float(unit(ev.slot), '升级', '#ffcf55')]);
         break;
       case 'gain':
-        await this.float(unit(ev.slot), '获得', '#ffcf55');
+        await this.float(unit(ev.slot), ev.full ? '道具已满' : '获得', '#ffcf55');
         break;
       case 'give':
         await this.float(unit(ev.d), '授予', '#ffcf55');
         break;
       case 'drop':
         await this.float(unit(ev.slot), '舍弃', '#8acfff');
+        break;
+      case 'morale':
+        await this.float(unit(ev.slot), '士气 ' + ev.delta, '#ffcf55');
         break;
       case 'hp': {
         this.hp.set(ev.slot, Math.max(0, this.hpOf(ev.slot) + ev.delta));

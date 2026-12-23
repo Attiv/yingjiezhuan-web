@@ -10,7 +10,7 @@ const knownOfficer = (id: unknown): id is string => typeof id === 'string' && Ob
 /** 和默认编成一样，关卡指定的武将优先。沿用时保留空位，留给玩家自己补。 */
 export function recallDeploy(last: string[], party: string[], rules: Deploy): string[] {
   const ids = [...rules.required, ...last.filter(id => party.includes(id))];
-  const lineup = [...new Set(ids)].filter(id => knownOfficer(id) && !rules.forbidden.includes(id))
+  const lineup = [...new Set(ids)].filter(id => knownOfficer(id) && (!rules.allowed || rules.allowed.includes(id)) && !rules.forbidden.includes(id))
     .slice(0, Math.min(rules.max, rules.slots.length));
   return lineup.some(id => last.includes(id)) ? lineup : [];
 }
@@ -23,7 +23,7 @@ export function recordVictory(st: Story, b: Battle, kills: (slot: number) => num
     const id = u.key ?? u.name;
     if (u.mode !== 7 || !friendly(u.slot) || !knownOfficer(id)) continue;
     if (u.group && !b.vars[`__spawned_${u.group}`]) continue;
-    const before = st.roster[id]?.level ?? officers[id].level;
+    const before = u.joinedAtLevel ?? st.roster[id]?.level ?? officers[id].level;
     members[id] = { before, after: u.level, kills: kills(u.slot) };
   }
   if (Object.keys(members).length) (st.victories ??= []).push({ level: b.level, rounds: b.round, officers: members });

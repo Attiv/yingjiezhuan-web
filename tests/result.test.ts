@@ -64,7 +64,8 @@ describe('战斗结算', () => {
     const lv = level('c1_s0_b11')!;
     const { b } = newBattle(lv, 1, roster(), { deploy: ['guan_yu'] });
     const t = tally(b, { reward: lv.reward, turnLimit: lv.turnLimit });
-    expect(t.rows.map((r) => r.up)).toEqual([0]);
+    expect(t.rows.map((r) => r.key).sort()).toEqual(['guan_yu', 'liu_bei']);
+    expect(t.rows.map((r) => r.up)).toEqual([0, 0]);
   });
 
   it('回合数不超过关卡上限（打到加时也按上限报）', () => {

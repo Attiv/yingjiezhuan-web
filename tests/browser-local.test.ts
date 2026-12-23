@@ -1,0 +1,64 @@
+import { expect, it } from 'vitest';
+import { chromium } from 'playwright-core';
+import { SCRIPT, level } from '../src/data/game';
+import { newBattle } from '../src/rules/turn';
+import { startStory } from '../src/story';
+import { makeSaveArchive } from '../src/save-archive';
+
+it.runIf(import.meta.env.VITE_LOCAL_SMOKE === 'yes')('隔离浏览器导入雒城旧档并交错使用键鼠', async () => {
+  const id = 'c3_s2_b10', party = ['liu_bei','guan_yu'];
+  const story = startStory(SCRIPT, { party });
+  story.pc = SCRIPT.steps.findIndex(s => s.t === 'battle' && s.level === id);
+  const { b: battle } = newBattle(level(id)!, 5, { liu_bei: { level: 35, exp: 20, items: [6] } }, { deploy: party });
+  const old = makeSaveArchive(SCRIPT.id, { slots: [{ story, battle, at: Date.now() }, null,null,null,null,null], last: 0, auto: null });
+  const browser = await chromium.launch({ channel: 'chrome', headless: true, chromiumSandbox: true });
+  const page = await browser.newPage();
+  const errors: string[] = [];
+  page.on('pageerror', err => errors.push(err.message));
+  const media: string[] = [];
+  page.on('response', r => { if (r.ok()) media.push(r.url()); });
+  const press = (key: string) => page.keyboard.press(key);
+  try {
+    await page.goto(import.meta.env.VITE_SMOKE_URL ?? 'http://127.0.0.1:4173/', { waitUntil: 'domcontentloaded' });
+    await page.locator('[data-go="import"]').click();
+    await page.locator('.archive-file').setInputFiles({name: 'legacy.json', mimeType: 'application/json', buffer: Buffer.from(old)});
+    const read = page.locator('[data-act="read"][data-slot="0"]:enabled');
+    await read.waitFor();
+    expect(await page.locator('#save-list').innerText()).toContain('（二）');
+    await press('Escape');
+    await page.locator('[data-go="load"]:enabled').click();
+    await read.click();
+    await page.locator('#turn-next:enabled').waitFor();
+    await press('n');
+    await page.mouse.move(180, 170);
+    await page.mouse.move(181, 171);
+    await press('Space');
+    const menu = page.locator('#menu');
+    await menu.waitFor();
+    const before = await page.locator('#menu :focus').innerText();
+    await press('ArrowDown');
+    expect(await page.locator('#menu :focus').innerText()).not.toBe(before);
+    await press('Escape');
+    await press('ArrowRight');
+    await press('ArrowLeft');
+    await press('Enter');
+    await menu.waitFor();
+    await press('Escape');
+    await press('Escape');
+    await press('e');
+    await page.locator('#talk .ask').waitFor();
+    expect(await page.locator('#talk :focus').getAttribute('data-i')).toBe('1');
+    await press('Escape');
+    await press('s');
+    await page.locator('#save-notice').waitFor();
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.locator('[data-go="load"]:enabled').click();
+    await page.locator('[data-act="read"][data-slot="1"]:enabled').waitFor();
+    expect(await read.isEnabled()).toBe(true);
+    expect(errors).toEqual([]);
+    expect(media.some(url => url.endsWith('/assets/' + level(id)!.map))).toBe(true);
+  } catch (e) {
+    console.error(errors, media.length, (await page.locator('body').innerText()).slice(-320));
+    throw e;
+  } finally { await browser.close(); }
+}, 120000);

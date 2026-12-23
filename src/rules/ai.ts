@@ -183,7 +183,7 @@ export function decide(b: Battle, u: Unit): Decision {
       if (!approach(gx, gy)) evaluate = aggressive();
     }
   } else if (mode === 1) evaluate = aggressive();
-  else if (mode === 3) evaluate = trigger !== null;
+  else if (mode === 3) evaluate = trigger !== null || influence[here] !== null;
 
   let dest = here;
   let bestWeight = 0;
