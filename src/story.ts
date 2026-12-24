@@ -63,7 +63,11 @@ export interface StoryApi {
 }
 
 /** 流程进度。pc 指向正在等玩家的那一步，-1 表示还没开始。 */
+export const RECRUIT_MIGRATION_VERSION = 1;
+
 export interface Story {
+  /** 未标记的发布版进度按 v0 处理。每个档位独立记录，包括自动档。 */
+  recruitMigrationVersion?: number;
   script: string;
   pc: number;
   bg: string;
@@ -111,6 +115,7 @@ export interface StartOpts {
 }
 
 export const startStory = (s: Script, o: StartOpts = {}): Story => ({
+  recruitMigrationVersion: RECRUIT_MIGRATION_VERSION,
   script: s.id, pc: -1, bg: '', picture: '', section: '', bgm: '', cast: [], flags: {},
   roster: o.roster ?? {}, party: [...(o.party ?? [])], bag: [], deploy: [], gold: o.gold ?? 0,
 });

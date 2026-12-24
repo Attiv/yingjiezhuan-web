@@ -1,7 +1,7 @@
 import { level, officers, SCRIPT } from './data/game';
 import { maxHp, maxMp, moveCostFor } from './rules/core';
 import type { Battle, Flag, Roster, Unit } from './rules/types';
-import type { Story } from './story';
+import { RECRUIT_MIGRATION_VERSION, type Story } from './story';
 
 type Profile = { level: number; cls: number };
 
@@ -74,7 +74,8 @@ function updateUnit(b: Battle, u: Unit, profile: Profile, gain: number) {
 }
 
 export function repairRecruits({ story: st, battle }: { story: Story; battle?: Battle }): string[] {
-  if (st.script !== SCRIPT.id || !st.roster || !st.flags) return [];
+  if (st.script !== SCRIPT.id || !st.roster || !st.flags ||
+      (st.recruitMigrationVersion ?? 0) >= RECRUIT_MIGRATION_VERSION) return [];
   const changed: string[] = [];
   for (const [id, r] of Object.entries(st.roster)) {
     const base = officers[id];
@@ -97,6 +98,8 @@ export function repairRecruits({ story: st, battle }: { story: Story; battle?: B
     updateUnit(battle, u, target, target.level - u.level);
     changed.push(u.key);
   }
+  // 即使本次无人需要补偿，也不能在玩家之后调级时重新迁移。
+  st.recruitMigrationVersion = RECRUIT_MIGRATION_VERSION;
   return changed;
 }
 

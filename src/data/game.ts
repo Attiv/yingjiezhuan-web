@@ -1,5 +1,5 @@
 import { campaignSteps, campaignDeployment, campaignEvents, finishCampaignLevel } from './campaign-fixes';
-import { registerLevel, reserveDefectors, setItemTable, setTerrainTable, type BattleEvent, type Deploy, type Level, type UnitInit } from '../rules/turn';
+import { deploymentBlock, registerLevel, reserveDefectors, setItemTable, setTerrainTable, type BattleEvent, type Deploy, type Level, type UnitInit } from '../rules/turn';
 import type { Script, Step } from '../story';
 import type { Battle, Roster } from '../rules/types';
 import raw from './game.json';
@@ -231,13 +231,13 @@ export function battleGuide(id: string): BattleGuide | undefined {
 export function defaultDeploy(id: string, party: string[], roster: Roster = {}): string[] {
   const lv = level(id);
   if (!lv?.deploy) return [];
-  const { max, required, forbidden } = lv.deploy;
+  const { max, required } = lv.deploy;
   const out = [...required.filter((k) => TEMPLATE[k])];
   const ranked = [...party].sort((a, b) =>
     (roster[b]?.level ?? TEMPLATE[b]?.level ?? 0) - (roster[a]?.level ?? TEMPLATE[a]?.level ?? 0));
   for (const k of ranked) {
     if (out.length >= max) break;
-    if ((lv.deploy.allowed && !lv.deploy.allowed.includes(k)) || forbidden.includes(k) || out.includes(k) || !TEMPLATE[k]) continue;
+    if (deploymentBlock(lv.deploy, k) || out.includes(k) || !TEMPLATE[k]) continue;
     out.push(k);
   }
   return out.slice(0, max);

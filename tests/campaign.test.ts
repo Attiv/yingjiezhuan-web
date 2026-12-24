@@ -581,7 +581,7 @@ describe('战场事件', () => {
       const { b } = newBattle(level('c4_s0_b5')!, 1, {}, { deploy: ['liu_bei'], flags: { orig_f58: alive } });
       const liu = b.units.find((u) => u.key === 'liu_bei')!;
       liu.x = 9;
-      liu.y = 10;
+      liu.y = 12; // (9,10) 已有弓兵，使用援军触发区内的空格。
       doWait(b, liu.slot);
       const savior = b.units.find((u) => u.key === 'person_372');
       expect(!!savior?.on, `orig_f58=${alive}`).toBe(!!alive);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SCRIPT, officers, level } from '../src/data/game';
 import { enlist, recruitProfile, repairRecruits, allyProfiles } from '../src/recruitment';
-import { startStory, nextStep } from '../src/story';
+import { RECRUIT_MIGRATION_VERSION, startStory, nextStep } from '../src/story';
 import { newBattle, harvest } from '../src/rules/turn';
 import { maxHp, maxMp } from '../src/rules/core';
 
@@ -64,6 +64,7 @@ it('补偿旧档保留升级、物品、转职、已行动状态、损耗和撤�
     orig_p375:{level:29,cls:13,exp:53,items:[30]},ma_chao:{level:90,cls:7,exp:3,items:[]},
     ma_dai:{level:7,cls:6,trainerCopy:true,exp:0,items:[]},
   }});
+  delete story.recruitMigrationVersion;
   const { b }=newBattle(level('c3_s2_b6')!,10,story.roster,{deploy:story.party});
   const [huang,wei]=b.units;
   huang.acted=true; huang.level++; huang.hp=maxHp(huang.cls,huang.level)/2; huang.mp=Math.floor(maxMp(huang)/2);
@@ -78,4 +79,25 @@ it('补偿旧档保留升级、物品、转职、已行动状态、损耗和撤�
   const prior=JSON.stringify({story,b});
   expect(repairRecruits({story,battle:b})).toEqual([]);
   expect(JSON.stringify({story,b})).toEqual(prior);
+});
+
+it.each(['fresh', 'upgraded', 'unchanged', 'future'])('%s 档的真实黄忠调到 Lv10 后跨读档保留', kind => {
+  const story = startStory(SCRIPT);
+  enlist(story, 'huang_zhong', () => initial('huang_zhong'));
+  const r = story.roster.huang_zhong;
+  expect(r.trainerCopy).toBeFalsy();
+  if (kind === 'upgraded' || kind === 'unchanged') {
+    delete story.recruitMigrationVersion;
+    if (kind === 'upgraded') r.level = 7;
+    expect(repairRecruits({ story })).toEqual(kind === 'upgraded' ? ['huang_zhong'] : []);
+  }
+  expect(story.recruitMigrationVersion).toBe(RECRUIT_MIGRATION_VERSION);
+  if (kind === 'future') story.recruitMigrationVersion = RECRUIT_MIGRATION_VERSION + 1;
+  r.level = 10;
+  const { b: battle } = newBattle(level('c3_s2_b6')!, 10, story.roster, { deploy: story.party });
+  const saved = JSON.stringify({ story, battle });
+  const loaded = JSON.parse(saved);
+  expect(repairRecruits(loaded)).toEqual([]);
+  expect(JSON.stringify(loaded)).toBe(saved);
+  expect(loaded.story.roster.huang_zhong.level).toBe(10);
 });

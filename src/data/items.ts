@@ -1,6 +1,5 @@
-import tables from './tables.json';
 import raw from './items.json';
-import { strategyName, strategySpec } from './strategies';
+import { strategyName } from './strategies';
 
 /**
  * 原版道具表（items.json 由 tools/build_campaign.py 从原版的 items.toml 转出）。
@@ -74,24 +73,9 @@ export function itemEffect(id: number): string {
   if (s.regenMorale) out.push('每回合士氣 +統御÷10＋1～5');
   if (s.heal) out.push(`兵力 +${s.heal}`);
   if (s.morale) out.push(`士氣 +${s.morale}`);
-  if (s.promote) {
-    const rule = Object.entries(PROMOTE).find(([,p]) => p.item === id);
-    if (rule) {
-      const [from,p] = rule;
-      out.push(`Lv${p.level} ${tables.classNames[Number(from)]} → ${tables.classNames[p.to]}`);
-    } else out.push('兵種升級');
-  }
+  if (s.promote) out.push('兵種升級');
   if (s.to !== null) out.push('轉職');
-  if (s.strategyId != null) {
-    const sid = s.strategyId;
-    const spec = strategySpec(sid);
-    const effect = spec?.effects[0];
-    if (sid === 36) out.push('單體爆炸 · 1350～1650，降低士氣');
-    else if (effect?.type === 'status') out.push(`${strategyName(sid)} · ${spec?.area === 'cross' ? '十字' : '單體'}混亂`);
-    else if (effect?.type === 'heal') out.push(`我軍群體 · 兵力 +${effect.power}`);
-    else if (effect?.type === 'morale') out.push(`我軍群體 · 士氣 +${effect.amount}`);
-    else out.push(`${strategyName(sid)} · ${sid < 5 ? '火攻，雨天禁用' : sid < 10 ? '水攻' : '山攻'}`);
-  }
+  if (s.strategyId != null) out.push(`使用「${strategyName(s.strategyId)}」`);
   return out.join('　');
 }
 

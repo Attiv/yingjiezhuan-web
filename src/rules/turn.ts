@@ -212,12 +212,18 @@ function freeCell(b: Battle, u: Unit): [number, number] | undefined {
   return undefined;
 }
 
+export function deploymentBlock(d: Deploy | undefined, id: string) {
+  if (d?.forbidden.includes(id)) return '本關禁止出陣';
+  if (d?.allowed && !d.allowed.includes(id)) return '不在本關出陣名單';
+  return '';
+}
+
 // 营地、读入旧编成和开战共用约束。自定义关卡没有 fixed 时仍沿用其自身接口。
 export function lineup(lv: Level, requested: string[]) {
   const d = lv.deploy;
-  if (!d?.fixed) return requested.slice(0, d?.max ?? 0);
-  const ids = [...new Set(requested)].filter(id => lv.candidates?.[id] && !d.forbidden.includes(id)
-    && (!d.allowed || d.allowed.includes(id)));
+  const eligible = requested.filter(id => !deploymentBlock(d, id));
+  if (!d?.fixed) return eligible.slice(0, d?.max ?? 0);
+  const ids = [...new Set(eligible)].filter(id => lv.candidates?.[id]);
   const free = ids.filter(id => !d.required.includes(id)).slice(0,d.max-d.required.length);
   return [...new Set([...ids.filter(id => d.required.includes(id) || free.includes(id)), ...d.required])];
 }

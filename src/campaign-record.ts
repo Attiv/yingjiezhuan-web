@@ -1,7 +1,7 @@
 import { officers } from './data/game';
 import { isEquipment, specOf } from './data/items';
 import { friendly } from './rules/core';
-import type { Deploy } from './rules/turn';
+import { deploymentBlock, type Deploy } from './rules/turn';
 import type { Battle } from './rules/types';
 import type { Script, Story } from './story';
 
@@ -10,7 +10,7 @@ const knownOfficer = (id: unknown): id is string => typeof id === 'string' && Ob
 /** 和默认编成一样，关卡指定的武将优先。沿用时保留空位，留给玩家自己补。 */
 export function recallDeploy(last: string[], party: string[], rules: Deploy): string[] {
   const ids = [...rules.required, ...last.filter(id => party.includes(id))];
-  const lineup = [...new Set(ids)].filter(id => knownOfficer(id) && (!rules.allowed || rules.allowed.includes(id)) && !rules.forbidden.includes(id))
+  const lineup = [...new Set(ids)].filter(id => knownOfficer(id) && !deploymentBlock(rules, id))
     .slice(0, Math.min(rules.max, rules.slots.length));
   return lineup.some(id => last.includes(id)) ? lineup : [];
 }

@@ -1,4 +1,3 @@
-import { campaignStock } from '../camp-shop';
 import type { Step } from '../story';
 import type { BAction, BattleEvent, Cond, Deploy, Level, UnitInit } from '../rules/turn';
 
@@ -32,10 +31,6 @@ export function campaignSteps(steps: Step[]): Step[] {
   let persuade = false;
   for (const step of steps) {
     if (step.t === 'stage') section = step.id;
-    if (step.t === 'camp') {
-      result.push({ ...step, shop:campaignStock(step.battle,step.shop) });
-      continue;
-    }
     if (step.t === 'battle' && losses.has(baseId(step.level))) {
       result.push({ ...step, lose: baseId(step.level) + '_defeat' });
       continue;
