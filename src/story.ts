@@ -19,7 +19,7 @@ export type Step =
   | { t: 'stage'; id: string } // 这一幕的场景（地图 + 场上人物，见 data/stages.json）
   | { t: 'action'; op: StageOp } // 按原始顺序执行动作，完成后再往下演
   | { t: 'wait'; ms: number }
-  | { t: 'room'; id: string; options?: { who?: number; label: string; prompt?: { who: string; text: string }; set?: Record<string, Flag>; goto?: string }[] } // 自动剧情结束，等玩家交谈或确认路线
+  | { t: 'room'; id: string; options?: { unless?: string; who?: number; label: string; prompt?: { who: string; text: string }; set?: Record<string, Flag>; goto?: string }[] } // 自动剧情结束，等玩家交谈或确认路线
   | { t: 'bg'; key: string } // 换背景：界面层按 key 找图，空串 = 不用背景
   | { t: 'say'; who: string; text: string } // 对话，等玩家点一下
   | { t: 'text'; text: string } // 旁白，等玩家点一下
@@ -63,7 +63,11 @@ export interface StoryApi {
 }
 
 /** 流程进度。pc 指向正在等玩家的那一步，-1 表示还没开始。 */
+export const RECRUIT_MIGRATION_VERSION = 1;
+
 export interface Story {
+  /** 未标记的发布版进度按 v0 处理。每个档位独立记录，包括自动档。 */
+  recruitMigrationVersion?: number;
   script: string;
   pc: number;
   bg: string;
@@ -111,12 +115,18 @@ export interface StartOpts {
 }
 
 export const startStory = (s: Script, o: StartOpts = {}): Story => ({
+  recruitMigrationVersion: RECRUIT_MIGRATION_VERSION,
   script: s.id, pc: -1, bg: '', picture: '', section: '', bgm: '', cast: [], flags: {},
   roster: o.roster ?? {}, party: [...(o.party ?? [])], bag: [], deploy: [], gold: o.gold ?? 0,
 });
 
 /** 正在等玩家的那一步（读档后从这里接着演）；已演完则为 null。 */
-export const currentStep = (s: Script, st: Story) => (s.steps[st.pc] ?? null) as Shown | null;
+export function currentStep(s: Script, st: Story): Shown | null {
+  const step = s.steps[st.pc] as Shown | undefined;
+  if (step?.t === 'room' && step.options?.some(o => o.unless))
+    return { ...step, options: step.options.filter(o => !o.unless || !st.flags[o.unless]) };
+  return step ?? null;
+}
 
 export type Cmp = 'eq' | 'ne' | 'gt' | 'lt';
 
@@ -249,7 +259,7 @@ export function nextStep(s: Script, st: Story, answer = 0, api: StoryApi = {}): 
   const jump = (label?: string) => {
     if (label !== undefined) st.pc = s.steps.findIndex((x) => x.t === 'label' && x.name === label);
   };
-  const cur = s.steps[st.pc];
+  const cur = currentStep(s, st);
   if (cur?.t === 'choice' || (cur?.t === 'room' && cur.options?.length)) {
     const o = cur.options![answer];
     if (!o) throw new Error(`脚本「${s.id}」第 ${st.pc + 1} 步：没有第 ${answer + 1} 个选项`);
@@ -284,7 +294,7 @@ export function nextStep(s: Script, st: Story, answer = 0, api: StoryApi = {}): 
         st.cast.push(x.who);
         while (st.cast.length > 2) st.cast.shift();
       }
-      return x;
+      return currentStep(s, st);
     }
   }
   throw new Error(`脚本「${s.id}」在第 ${st.pc + 1} 步附近转圈，一直没有等玩家的步骤`);

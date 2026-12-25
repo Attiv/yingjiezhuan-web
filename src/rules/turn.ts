@@ -1,5 +1,6 @@
+import { testFlag } from '../story';
 import { aiOrder, decide, executionTarget } from './ai';
-import { castAttack, castSupport, conditionRecovery, physicalAttack, strategyUsable, upkeep, useItem } from './combat';
+import { addExp, castAttack, castSupport, conditionRecovery, physicalAttack, strategyUsable, upkeep, useItem } from './combat';
 import { specOf } from '../data/items';
 import { strategySpec } from '../data/strategies';
 import { TB, attackTargets, bySlot, foes, friendly, itemName, knownStrategies, maxHp, maxMp, moveCost, moveCostFor, rand, rangeCells, unitAt } from './core';
@@ -10,6 +11,7 @@ import { hasSkill, learnedSkills, PASSIVE_SKILLS, pathfinderTerrain } from './sk
 
 export interface UnitInit {
   slot: number;
+  when?: Cond[];
   requiresFlag?: string; // 原始 battle_setup 的条件参战标志
   key?: string; // 武将 id（原版 officer id）；杂兵没有，按名字认
   name: string;
@@ -23,6 +25,7 @@ export interface UnitInit {
   y: number;
   mode: number;
   target?: number;
+  targetKey?: string; // 出阵顺序确定后才能解析为实际槽位
   goal?: [number, number];
   items?: number[];
   commander?: boolean; // 敌军主将：胜利条件「击破主将」看这个标记
@@ -49,6 +52,8 @@ export interface Trigger {
 }
 /** 出征名单：最多几支部队、必须出战的人、不能出战的人、摆在哪。 */
 export interface Deploy {
+  fixed?: Record<string, [number, number]>;
+  allowed?: string[];
   max: number;
   required: string[];
   forbidden: string[];
@@ -91,6 +96,9 @@ export type BAction =
   | { op: 'ai'; target: string; mode: number; goal: [number, number] | null; prefer: string | null }
   | { op: 'flag'; flag: string; value: Flag }
   | { op: 'retreat'; target: string }
+  | { op: 'position'; target: string; x: number; y: number }
+  | { op: 'defect'; target: string }
+  | { op: 'armyExp'; n: number }
   | { op: 'level'; target: string; n: number }
   | { op: 'item'; item: string | number; target?: string }
   | { op: 'gold'; n: number }
@@ -99,11 +107,12 @@ export type BAction =
   | { op: 'terrain'; x: number; y: number; terrain: string }
   | { op: 'objective'; text: string }
   | { op: 'victory' }
-  | { op: 'defeat' }
+  | { op: 'defeat'; reason?: string }
   | { op: 'when'; when: Cond[]; actions: BAction[] }
   | { op: 'stage'; stage: number };
 
 export interface BattleEvent {
+  when?: Cond[];
   stage?: number;
   once?: boolean;
   trigger: EventTrigger;
@@ -189,7 +198,7 @@ const findUnit = (b: Battle, key: string) => b.units.find((u) => u.on && !u.trai
 /** 增援登场时就近找一个空格。 */
 function freeCell(b: Battle, u: Unit): [number, number] | undefined {
   const busy = (x: number, y: number) => b.units.some((o) => o.on && o.x === x && o.y === y);
-  for (let r = 1; r < 12; r++) {
+  for (let r = 1; r <= Math.max(b.w, b.h); r++) {
     for (let dy = -r; dy <= r; dy++) {
       for (let dx = -r; dx <= r; dx++) {
         if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
@@ -203,11 +212,85 @@ function freeCell(b: Battle, u: Unit): [number, number] | undefined {
   return undefined;
 }
 
+export function deploymentBlock(d: Deploy | undefined, id: string) {
+  if (d?.forbidden.includes(id)) return '本關禁止出陣';
+  if (d?.allowed && !d.allowed.includes(id)) return '不在本關出陣名單';
+  return '';
+}
+
+// 营地、读入旧编成和开战共用约束。自定义关卡没有 fixed 时仍沿用其自身接口。
+export function lineup(lv: Level, requested: string[]) {
+  const d = lv.deploy;
+  const eligible = requested.filter(id => !deploymentBlock(d, id));
+  if (!d?.fixed) return eligible.slice(0, d?.max ?? 0);
+  const ids = [...new Set(eligible)].filter(id => lv.candidates?.[id]);
+  const free = ids.filter(id => !d.required.includes(id)).slice(0,d.max-d.required.length);
+  return [...new Set([...ids.filter(id => d.required.includes(id) || free.includes(id)), ...d.required])];
+}
+
+export function arrange(d: Deploy | undefined, ids: string[], requested: Record<string,[number,number]> = {}) {
+  const out: Record<string,[number,number]> = { ...d?.fixed };
+  const used = new Set(Object.values(out).map(pt => pt.join()));
+  const available = new Map(d?.slots.filter(pt => !used.has(pt.join())).map(pt => [pt.join(),pt]));
+  for (const id of ids) {
+    if (out[id] || !requested[id]) continue;
+    const key = requested[id].join();
+    const cell = d?.fixed ? available.get(key) : requested[id];
+    if (cell) { out[id] = cell; available.delete(key); }
+  }
+  const free = available.values();
+  for (const id of ids) if (!out[id]) {
+    const cell = free.next().value;
+    if (cell) out[id] = cell;
+  }
+  return out;
+}
+
+export function turnBudget(lv: Level, flags: Record<string,Flag>) {
+  if (lv.id === 'c4_s0_b11' && (flags.orig_f90 || flags.orig_route_c4_s0_b9 === 1)) return 50;
+  if (lv.id.startsWith('c4_s1_b2')) return 29;
+  if (lv.id.startsWith('c4_s1_b3')) return 59 - Math.min(29, Math.max(0, Number(flags.raidRounds) || 0));
+  return lv.turnLimit;
+}
+
+// 预留我方槽位，保留敌方原槽供本次攻击演出和战报引用。读旧档不复活已退场的武将。
+export function reserveDefectors(b: Battle, lv: Level, roster: Roster = {}) {
+  const ids = new Set(lv.events?.flatMap(e => e.actions.flatMap(a => a.op === 'defect' ? [a.target] : [])));
+  for (const id of ids) {
+    const enemy = b.units.find(u => !friendly(u.slot) && u.key === id);
+    if (!enemy || (!enemy.on && entered(b,enemy))) continue;
+    let ally = b.units.find(u => friendly(u.slot) && u.key === id);
+    if (ally) {
+      // 旧档中可能已经为徐庶留了位置，但尚未转入我军。
+      if (id !== 'xu_shu' || ally.group !== 'defect_xu_shu' || entered(b,ally)) continue;
+    } else {
+      let slot = 0;
+      while (slot < 15 && bySlot(b,slot)) slot++;
+      if (slot >= 15) continue;
+      ally = { ...enemy, slot, mode:7, on:false, group:'defect_' + id,
+        items:[...enemy.items], target:null, goal:null, commander:false };
+      b.units.push(ally);
+    }
+    // 徐庶是重回我军，随身物品和已学技能不交给敌方使用。
+    const prior = id === 'xu_shu' ? roster[id] : undefined;
+    if (prior && !prior.trainerCopy) {
+      ally.level = Math.max(ally.level,prior.level);
+      ally.exp = prior.exp;
+      ally.cls = prior.cls ?? ally.cls;
+      ally.int = prior.int ?? ally.int;
+      ally.str = prior.str ?? ally.str;
+      ally.lead = prior.lead ?? ally.lead;
+      ally.items = [...prior.items];
+      if (prior.learnedSkills?.length) ally.learnedSkills = learnedSkills(prior.learnedSkills);
+    }
+  }
+}
+
 /** 开战：双方满兵力、满策略值、士气 100。roster 里有记录的部队带着上一战的等级、经验和道具出场。 */
 export function newBattle(level: Level, seed: number, roster: Roster = {}, opts: BattleOpts = {}): { b: Battle; evs: Ev[] } {
   registerLevel(level);
   const mk = (i: UnitInit, deployed = false): Unit => {
-    const saved = roster[i.key ?? ''] ?? roster[i.name];
+    const saved = friendly(i.slot) ? roster[i.key ?? ''] ?? roster[i.name] : undefined;
     const kept = saved?.trainerCopy && !deployed ? undefined : saved;
     const lv = kept?.level ?? i.level;
     const cls = kept?.cls ?? i.cls;
@@ -223,22 +306,36 @@ export function newBattle(level: Level, seed: number, roster: Roster = {}, opts:
     u.mp = maxMp(u);
     return u;
   };
-  const units = level.units.filter((u) => !u.requiresFlag || !!opts.flags?.[u.requiresFlag]).map((u) => mk(u));
+  const vars = { ...opts.flags };
+  if (level.id.endsWith('_f38')) vars.orig_f38 = 1;
+  if (level.id.endsWith('_f133')) vars.orig_f133 = 1;
+  const units = level.units.filter(u => (!u.requiresFlag || !!vars[u.requiresFlag]) &&
+    (!u.when || u.when.every(c => cond({ vars }, c)))).map(u => mk(u));
   // 出征名单：把我军按顺序摆进出征位，槽位从 0 起
-  const picked = (opts.deploy ?? []).slice(0, level.deploy?.max ?? 0);
+  const picked = lineup(level, opts.deploy ?? []);
+  const positions = arrange(level.deploy, picked, opts.slots);
   picked.forEach((key, i) => {
     const t = level.candidates?.[key];
-    const at = opts.slots?.[key] ?? level.deploy?.slots[i];
+    const at = positions[key];
     if (!t || !at) return;
     units.push(mk({ ...t, slot: i, key, x: at[0], y: at[1], mode: 7 }, true));
   });
   units.sort((a, c) => a.slot - c.slot);
+  for (const spec of level.units) {
+    if (!spec.targetKey) continue;
+    const actor = units.find(u => u.slot === spec.slot);
+    if (!actor) continue;
+    const goal = units.find(u => !u.trainerCopy && u.key === spec.targetKey && foes(actor,u));
+    if (goal) actor.target = goal.slot;
+    else if (!actor.goal) actor.mode = 1;
+  }
   const b: Battle = {
     level: level.id, w: level.w, h: level.h, terrain: [...level.terrain], units,
-    round: 1, stage: 'player', combatMode: opts.combatMode ?? 'normal', weather: 1, rng: seed >>> 0, gold: 0, flags: [], vars: { ...(opts.flags ?? {}) },
+    armyOrdersVersion: 1, round: 1, stage: 'player', combatMode: opts.combatMode ?? 'normal', weather: 1, rng: seed >>> 0, gold: 0, flags: [], vars,
     objective: level.goal, queue: [], undo: null, reason: '',
   };
   const evs: Ev[] = [];
+  reserveDefectors(b,level,roster);
   beginRound(b, evs);
   return { b, evs };
 }
@@ -249,6 +346,7 @@ function finish(b: Battle, won: boolean, text: string, evs: Ev[]): void {
   b.reason = text;
   b.queue = [];
   b.undo = null;
+  if (won && b.level.startsWith('c4_s1_b2')) b.vars.raidRounds = b.round;
   if (won) b.gold += levelOf(b).reward;
   evs.push({ t: 'end', won, text });
 }
@@ -258,16 +356,25 @@ export const autoPhase = (b: Battle) => b.stage === 'ally' || b.stage === 'enemy
 
 /** 回合开始：超过回合上限即败；掷天气；清行动标记；我方 15 个槽位依次做地形恢复和混乱恢复。 */
 function beginRound(b: Battle, evs: Ev[]): void {
-  if (b.round > levelOf(b).turnLimit) return finish(b, false, `超过 ${levelOf(b).turnLimit} 回合，全军撤退`, evs);
+  const limit = turnBudget(levelOf(b), b.vars);
+  const deadlineEvent = /^c4_s1_b[23]/.test(b.level) || /^c4_s2_b3(?:_f218)?$/.test(b.level);
+  if (b.round > limit && !deadlineEvent) return finish(b, false, `超过 ${limit} 回合，全军撤退`, evs);
   b.weather = nextWeather(b);
   evs.push({ t: 'round', round: b.round, weather: b.weather });
   for (const u of b.units) (u.moved = false), (u.acted = false);
   for (let s = 0; s < 15; s++) upkeep(b, s, evs);
   for (let s = 0; s < 15; s++) conditionRecovery(b, s, evs);
   b.stage = 'player';
+  if (deadlineEvent && b.round > limit) {
+    // 长安共用陈仓的时限，邺二在第 28 回合开始时播放火攻结局。
+    const turn = b.level.startsWith('c4_s1_b3') ? 60 : limit + 1;
+    events(b, 'turn_start', { side: 'player', turn }, evs);
+    if (!over(b)) finish(b, false, '超过回合上限，全军撤退', evs);
+    return;
+  }
   events(b, 'turn_start', { side: 'player' }, evs);
   settle(b, evs);
-  evs.push({ t: 'stage', stage: 'player' });
+  if (!over(b)) evs.push({ t: 'stage', stage: 'player' });
 }
 
 /** 天气：向 rand(6) 的方向走一步，再把两端 0 和 5 对调（原版如此）。 */
@@ -282,15 +389,22 @@ export const canCommand = (b: Battle, u: Unit) =>
   b.stage === 'player' && u.on && friendly(u.slot) && u.mode === 7 && !u.confused && !u.acted && (!b.undo || b.undo.slot === u.slot);
 
 // ---------------------------------------------------------------- 战场事件 ----
-function cond(b: Battle, c: Cond): boolean {
-  const v = b.vars[c.flag];
-  const want = c.value ?? true;
-  switch (c.cmp ?? '==') {
-    case '==': return v === want || (typeof v === 'number' && typeof want === 'number' && v === want);
-    case '!=': return v !== want;
-    case '>': return Number(v) > Number(want);
-    default: return Number(v) < Number(want);
+function cond(b: Pick<Battle, 'vars'>, c: Cond): boolean {
+  const op = { '==': 'eq', '!=': 'ne', '>': 'gt', '<': 'lt' } as const;
+  return testFlag(b.vars, c.flag, c.value, op[c.cmp ?? '==']);
+}
+
+/** 旧档只记了已执行的事件编号，按已执行的阶段切换恢复进度。 */
+function scriptStage(b: Battle, list: BattleEvent[]): number {
+  if (typeof b.vars.__scriptStage === 'number') return b.vars.__scriptStage;
+  let stage = 0;
+  for (const flag of b.flags) {
+    if (!flag.startsWith('event:')) continue;
+    for (const action of list[Number(flag.slice(6))]?.actions ?? []) {
+      if (action.op === 'stage') stage = action.stage;
+    }
   }
+  return stage;
 }
 
 /** 一次事件动作。演出类动作按顺序压进 evs；状态变更当场生效。 */
@@ -304,7 +418,39 @@ function act(b: Battle, a: BAction, u: Unit | null, evs: Ev[]): void {
         target.mode = a.mode;
         target.goal = a.goal ?? null;
         target.target = a.prefer ? (findUnit(b, a.prefer)?.slot ?? null) : null;
+        if (a.prefer && target.target === null && !target.goal) target.mode = 1;
       }
+      break;
+    case 'armyExp':
+      for (const unit of b.units) if (unit.on && friendly(unit.slot) && unit.mode === 7) addExp(unit,a.n,evs);
+      break;
+    case 'defect': {
+      if (!target || friendly(target.slot)) break;
+      const ally = b.units.find(x => x.group === 'defect_' + a.target);
+      // 修改器已经占满全部位置时，仍保留战后入队标志。
+      if (!ally) { script.retreat(b,target.slot,evs); break; }
+      target.on = false;
+      for (const unit of b.units) if (unit.target === target.slot) {
+        unit.target = null;
+        if (unit.mode === 0 && !unit.goal) unit.mode = 1;
+      }
+      const returning = a.target === 'xu_shu';
+      const level = Math.max(ally.level,target.level);
+      Object.assign(ally, { x:target.x, y:target.y, hp:target.hp, mp:target.mp, morale:target.morale,
+        joinedAtLevel:level, level, exp:returning ? ally.exp : target.exp,
+        items:[...(returning ? ally.items : target.items)], confused:target.confused,
+        on:true, acted:target.acted, moved:false });
+      if (returning) {
+        ally.hp = Math.min(ally.hp, maxHp(ally.cls,level));
+        ally.mp = Math.min(ally.mp, maxMp(ally));
+      }
+      b.vars['__spawned_' + ally.group] = true;
+      evs.push({ t:'gain', slot:ally.slot, text:'临阵归降，转为我军。' });
+      break;
+    }
+    case 'position':
+      // 开场剧情在玩家接手前结束，调整站位不消耗行动、不触发到达事件。
+      if (target && !unitAt(b,a.x,a.y)) Object.assign(target,{x:a.x,y:a.y});
       break;
     case 'retreat': if (target) script.retreat(b, target.slot, evs); break;
     case 'level': if (target) script.levels(target, a.n, evs); break;
@@ -319,6 +465,13 @@ function act(b: Battle, a: BAction, u: Unit | null, evs: Ev[]): void {
       for (const x of b.units) {
         const side = x.slot >= 15 ? 'enemy' : x.mode === 7 ? 'player' : 'ally';
         if (!x.on || side !== a.side || !x.hp) continue;
+        if (a.stat === 'morale') {
+          const delta = -Math.floor(x.morale / 2);
+          x.morale += delta;
+          evs.push({ t: 'morale', slot: x.slot, delta });
+          continue;
+        }
+        if (a.stat !== 'hp') continue;
         const delta = -Math.floor(x.hp / 2);
         x.hp += delta;
         evs.push({ t: 'hp', slot: x.slot, delta });
@@ -351,9 +504,9 @@ function act(b: Battle, a: BAction, u: Unit | null, evs: Ev[]): void {
     }
     case 'objective': b.objective = a.text; evs.push({ t: 'objective', text: a.text }); break;
     case 'victory': finish(b, true, b.objective || '达成胜利条件', evs); break;
-    case 'defeat': finish(b, false, '达成失败条件', evs); break;
+    case 'defeat': finish(b, false, a.reason ?? '达成失败条件', evs); break;
     case 'when': if (a.when.every((c) => cond(b, c))) for (const x of a.actions) act(b, x, u, evs); break;
-    case 'stage': break; // 原版用于切换行动方，本作由回合流程控制
+    case 'stage': b.vars.__scriptStage = a.stage; break;
   }
 }
 
@@ -372,12 +525,12 @@ export function setTerrainTable(t: Record<string, number>): void {
 const terrainCode = (name: string) => TERRAIN[name] ?? 0;
 
 /** 判断一个触发条件此刻是否成立。 */
-function match(b: Battle, t: EventTrigger, kind: 'turn_start' | 'act' | 'unit_defeated', ctx: { side?: string; u?: Unit }): boolean {
+function match(b: Battle, t: EventTrigger, kind: 'turn_start' | 'act' | 'unit_defeated', ctx: { side?: string; u?: Unit; turn?: number }): boolean {
   // 相邻与到达都是部队行动结束（act）时查的
   const asked = kind === 'act' ? t.type === 'adjacent' || t.type === 'reach' : t.type === kind;
   if (!asked) return false;
   if (t.type === 'turn_start') {
-    if (t.turn !== undefined && t.turn !== b.round) return false;
+    if (t.turn !== undefined && t.turn !== (ctx.turn ?? b.round)) return false;
     return !t.side || t.side === (ctx.side ?? 'player');
   }
   const u = ctx.u;
@@ -401,23 +554,33 @@ function match(b: Battle, t: EventTrigger, kind: 'turn_start' | 'act' | 'unit_de
 }
 
 /** 跑一遍战场事件：回合开始、部队行动后、部队被击破。 */
-function events(b: Battle, kind: 'turn_start' | 'act' | 'unit_defeated', ctx: { side?: string; u?: Unit }, evs: Ev[]): void {
+function events(b: Battle, kind: 'turn_start' | 'act' | 'unit_defeated', ctx: { side?: string; u?: Unit; turn?: number }, evs: Ev[]): void {
   const list = levelOf(b).events ?? [];
+  // 一次行动只匹配开始时的剧情阶段，避免同一人击退、同一回合援军重复结算。
+  const stage = list.some(e => e.stage) ? scriptStage(b, list) : 0;
   for (let i = 0; i < list.length; i++) {
     const e = list[i];
     if (over(b)) return;
+    if (!e.actions.length) continue;
+    if (e.stage !== undefined && e.stage !== stage) {
+      // 关卡明列的到达胜利条件从开战起就有效（徐州入城）。
+      const t = e.trigger;
+      if (t.type !== 'reach' || !levelOf(b).victory?.some(v => v.kind === 'reach' &&
+        v.who === t.who && v.x === t.pos?.[0] && v.y === t.pos?.[1])) continue;
+    }
     const once = e.once !== false;
     if (once && b.flags.includes(`event:${i}`)) continue;
+    if (e.when && !e.when.every(c => cond(b, c))) continue;
     if (!match(b, e.trigger, kind, ctx)) continue;
     if (once) b.flags.push(`event:${i}`);
     for (const a of e.actions) act(b, a, ctx.u ?? null, evs);
   }
 }
 
-/** 部队刚被打掉（兵力归零离场）时的事件。 */
+/** 战斗击退包含混乱溃退，剧情主动撤退不算击破。 */
 function defeated(b: Battle, evs: Ev[]): void {
   for (const u of b.units) {
-    if (u.on || u.hp > 0 || b.flags.includes(`dead:${u.slot}`)) continue;
+    if (u.on || (u.hp > 0 && !(u.confused && u.morale === 0)) || b.flags.includes(`dead:${u.slot}`)) continue;
     b.flags.push(`dead:${u.slot}`);
     events(b, 'unit_defeated', { u }, evs);
   }
@@ -446,7 +609,7 @@ function hooks(b: Battle, u: Unit, evs: Ev[]): void {
       if (n && !n.trainerCopy) for (const t of lv.triggers) if (t.next === n.name && mine(t)) fire(t);
     }
     // 地图上的宝物：踩上去就归这支部队（原版只有我方会捡）
-    if (friendly(u.slot)) {
+    if (friendly(u.slot) && u.mode === 7) {
       for (const tr of lv.treasures ?? []) {
         const key = `loot:${tr.x},${tr.y}`;
         if (b.flags.includes(key) || tr.x !== u.x || tr.y !== u.y) continue;
@@ -460,6 +623,8 @@ function hooks(b: Battle, u: Unit, evs: Ev[]): void {
   settle(b, evs);
 }
 
+const entered = (b: Battle, u: Unit) => u.on || !u.group || !!b.vars[`__spawned_${u.group}`];
+
 function settle(b: Battle, evs: Ev[]): void {
   if (over(b)) return;
   const lv = levelOf(b);
@@ -468,15 +633,15 @@ function settle(b: Battle, evs: Ev[]): void {
   for (const d of lv.defeat ?? []) {
     if (d.kind === 'unit') {
       const u = findUnit(b, d.target) ?? b.units.find((x) => !x.trainerCopy && (x.key === d.target || x.name === d.target));
-      if (u && !u.on) return finish(b, false, `${u.name}撤退`, evs);
+      if (u && !u.on && entered(b, u)) return finish(b, false, `${u.name}撤退`, evs);
     }
   }
-  if (lord && !lord.on) return finish(b, false, `${lord.name}撤退`, evs);
+  if (lord && !lord.on && entered(b, lord)) return finish(b, false, `${lord.name}撤退`, evs);
   const wins = lv.victory ?? [];
   if (wins.some((v) => v.kind === 'commander')) {
     const cmdr = b.units.filter((u) => u.commander && u.slot >= 15);
     const left = cmdr.length ? cmdr : b.units.filter((u) => u.slot === 15);
-    if (left.every((u) => !u.on && (!u.group || b.vars[`__spawned_${u.group}`]))) {
+    if (left.length && left.every((u) => !u.on && entered(b, u))) {
       return finish(b, true, `击破${left[0]?.name ?? '敌军主将'}`, evs);
     }
   }
@@ -484,25 +649,29 @@ function settle(b: Battle, evs: Ev[]): void {
     for (const v of wins) {
       if (v.kind !== 'unit') continue;
       const u = b.units.find((x) => !x.trainerCopy && (x.key === v.target || x.name === v.target));
-      if (u && !u.on) return finish(b, true, `击破${u.name}`, evs);
+      if (u && !u.on && entered(b, u)) return finish(b, true, `击破${u.name}`, evs);
     }
   }
   if (wins.some((v) => v.kind === 'reach')) {
     for (const v of wins) {
       if (v.kind !== 'reach') continue;
-      const who = v.who ? findUnit(b, v.who) : b.units.find((u) => u.mode === 7 && u.on);
-      if (who && Math.max(Math.abs(who.x - v.x), Math.abs(who.y - v.y)) <= (v.radius ?? 0)) return finish(b, true, `${who.name}到达目的地`, evs);
+      const who = b.units.find(u => u.on && (v.who ? !u.trainerCopy && (u.key === v.who || u.name === v.who) : u.mode === 7 && friendly(u.slot))
+        && Math.max(Math.abs(u.x - v.x), Math.abs(u.y - v.y)) <= (v.radius ?? 0));
+      if (who) return finish(b, true, `${who.name}到达目的地`, evs);
     }
   }
   // 旧接口：单敌将
-  if (lv.boss !== undefined && !bySlot(b, lv.boss)?.on) return finish(b, true, `击破${bySlot(b, lv.boss)?.name}`, evs);
+  const boss = lv.boss !== undefined ? bySlot(b, lv.boss) : undefined;
+  if (boss && !boss.on && entered(b, boss)) return finish(b, true, `击破${boss.name}`, evs);
+  if (b.units.some(u => !entered(b, u) && (u === boss || (u.commander && u.slot >= 15) ||
+    wins.some(v => v.kind === 'unit' && (u.key === v.target || u.name === v.target))))) return;
   if (!b.units.some((x) => x.on && x.slot >= 15)) return finish(b, true, '敌军全灭', evs);
 }
 
 function done(b: Battle, u: Unit, evs: Ev[]): Ev[] {
   u.acted = true;
   b.undo = null;
-  hooks(b, u, evs);
+  if (!over(b)) hooks(b, u, evs);
   return evs;
 }
 
@@ -700,12 +869,14 @@ export function doDrop(b: Battle, slot: number, id: number): Ev[] {
 export function endPhase(b: Battle): Ev[] {
   need(b.stage === 'player', '现在不是我军阶段');
   undoMove(b);
-  b.queue = aiOrder(b, false);
   b.stage = 'ally';
   const evs: Ev[] = [];
   events(b, 'turn_start', { side: 'ally' }, evs);
   settle(b, evs);
-  evs.push({ t: 'stage', stage: 'ally' });
+  if (!over(b)) {
+    b.queue = aiOrder(b, false);
+    evs.push({ t: 'stage', stage: 'ally' });
+  }
   return evs;
 }
 
@@ -715,7 +886,9 @@ export function aiStep(b: Battle): Ev[] {
   const evs: Ev[] = [];
   while (b.queue.length) {
     const u = bySlot(b, b.queue.shift()!);
-    if (!u || !u.on || u.mode === 7 || u.acted) continue;
+    // 轮到该部队时再检查混乱，避免空决策被执行阶段补成一次普通攻击。
+    if (!u || !u.on || u.mode === 7 || u.acted || u.confused) continue;
+    const marching = u.mode === 4;
     const d = decide(b, u);
     if (d.dest !== u.y * b.w + u.x) evs.push(...step(b, u, d.field, d.dest % b.w, Math.floor(d.dest / b.w)));
     u.mode = d.mode;
@@ -723,18 +896,21 @@ export function aiStep(b: Battle): Ev[] {
     if (d.strategy !== null) return d.attack === null
       ? done(b, u, castInto(b, u, d.strategy, undefined, evs, false))
       : castAt(b, u, d.strategy, bySlot(b, d.attack), evs);
-    const t = d.mode === 4 ? undefined : executionTarget(b, u, d.attack);
+    const t = marching || d.mode === 4 ? undefined : executionTarget(b, u, d.attack);
     if (t) return attackUnit(b, u, t, evs);
-    if (u.moved) hooks(b, u, evs);
+    // 只行军的部队可能在行动开始时已贴近目标。即使原地待命也要检查接触事件。
+    if (u.moved || marching) hooks(b, u, evs);
     if (evs.length || over(b)) return evs;
   }
   if (b.stage === 'ally') {
     for (let s = 15; s < 45; s++) (upkeep(b, s, evs), conditionRecovery(b, s, evs));
-    b.queue = aiOrder(b, true);
     b.stage = 'enemy';
     events(b, 'turn_start', { side: 'enemy' }, evs);
     settle(b, evs);
-    evs.push({ t: 'stage', stage: 'enemy' });
+    if (!over(b)) {
+      b.queue = aiOrder(b, true);
+      evs.push({ t: 'stage', stage: 'enemy' });
+    }
   } else {
     b.round++;
     beginRound(b, evs);
@@ -746,8 +922,9 @@ export function aiStep(b: Battle): Ev[] {
 export const script = {
   /** 道具给触发的部队，放进第一个空位；8 格全满则放弃。 */
   item(u: Unit, id: number, evs: Ev[]) {
-    if (u.items.length < 8) u.items.push(id);
-    evs.push({ t: 'gain', slot: u.slot, text: u.items.includes(id) ? `得到「${itemName(id)}」` : `道具已满，放弃了「${itemName(id)}」` });
+    const received = u.items.length < 8;
+    if (received) u.items.push(id);
+    evs.push({ t: 'gain', slot: u.slot, ...(!received && { full: true }), text: received ? `得到「${itemName(id)}」` : `道具已满，放弃了「${itemName(id)}」` });
   },
   gold(b: Battle, u: Unit, n: number, evs: Ev[]) {
     b.gold += n;
@@ -768,7 +945,8 @@ export const script = {
 
 /** 战后把玩家部队的成长记下来，带进下一战（撤退的也算）。 */
 export const harvest = (b: Battle): Roster =>
-  Object.fromEntries(b.units.filter((u) => u.mode === 7 && friendly(u.slot)).map((u) => [u.key ?? u.name, {
+  Object.fromEntries(b.units.filter((u) => friendly(u.slot) && entered(b, u) &&
+    (u.mode === 7 || (b.level === 'c4_s0_b11' && u.key === 'guan_yu' && u.group === 'original_9'))).map((u) => [u.key ?? u.name, {
     level: u.level, exp: u.exp, items: [...u.items], cls: u.cls, lead: u.lead, str: u.str, int: u.int,
     ...(u.trainerCopy && { trainerCopy: true }),
     ...(u.learnedSkills?.length && { learnedSkills: learnedSkills(u.learnedSkills) }),

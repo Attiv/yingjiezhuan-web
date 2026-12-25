@@ -18,12 +18,12 @@ describe('默认出征名单', () => {
   it('必带武将优先，其余名额按当前等级补满，排除禁用和无效武将', () => {
     const party = ['liu_bei', 'missing', 'gongsun_zan', 'zhao_yun', 'jian_yong'];
     const roster: Roster = Object.fromEntries(party.map((id, i) => [id, { level: [1, 99, 99, 60, 50][i], exp: 0, items: [] }]));
-    expect(defaultDeploy('c0_s0_b5', party, roster)).toEqual(['guan_yu', 'zhang_fei', 'zhao_yun']);
+    expect(defaultDeploy('c1_s0_b4', party, roster)).toEqual(['liu_bei', 'gongsun_zan', 'zhao_yun', 'jian_yong']);
     expect(party).toEqual(['liu_bei', 'missing', 'gongsun_zan', 'zhao_yun', 'jian_yong']);
   });
 
   it('没有成长记录时用初始等级，同级保持入队顺序且不重复出征', () => {
-    expect(defaultDeploy('c0_s0_b5', ['liu_bei', 'zhuge_liang'])).toEqual(['guan_yu', 'zhang_fei', 'zhuge_liang']);
+    expect(defaultDeploy('c0_s0_b5', ['liu_bei', 'zhuge_liang'])).toEqual(['guan_yu', 'zhang_fei', 'liu_bei']);
     const roster: Roster = { liu_bei: { level: 50, exp: 0, items: [] }, zhao_yun: { level: 50, exp: 0, items: [] } };
     expect(defaultDeploy('c0_s0_b5', ['guan_yu', 'guan_yu', 'liu_bei', 'zhao_yun'], roster)).toEqual(['guan_yu', 'zhang_fei', 'liu_bei']);
   });
@@ -513,7 +513,8 @@ describe('整部剧本的数据', () => {
     const battles = SCRIPT.steps.filter((s): s is Extract<Step, { t: 'battle' }> => s.t === 'battle').map((s) => s.level);
     battles.forEach((id, n) => {
       const lv = level(id)!;
-      const deploy = [...lv.deploy!.required, ...Object.keys(roster)].filter((k) => lv.candidates![k]).slice(0, lv.deploy!.max);
+      const deploy = defaultDeploy(id, Object.keys(roster), roster);
+      expect(deploy.length, id).toBe(lv.deploy!.max);
       expect(deploy.length, `${id} 出征名单`).toBeGreaterThan(0);
       const { b } = newBattle(lv, n + 1, roster, { deploy });
       const fixed = lv.units.filter((u) => !u.off && u.mode === 7).length;
@@ -526,12 +527,12 @@ describe('整部剧本的数据', () => {
     });
   });
 
-  it('布阵：玩家指定的格子优先，没指定的按关卡自带的出兵位', () => {
+  it('布阵：不能用自定义落点绕过固定位置', () => {
     const lv = level('c0_s0_b5')!;
     const [ax, ay] = lv.deploy!.slots[0];
     const { b } = newBattle(lv, 1, {}, { deploy: ['guan_yu', 'zhang_fei'], slots: { guan_yu: [ax + 1, ay + 1] } });
     const guan = b.units.find((u) => u.key === 'guan_yu')!;
-    expect([guan.x, guan.y]).toEqual([ax + 1, ay + 1]);
+    expect([guan.x, guan.y]).toEqual([ax, ay]);
     const zhang = b.units.find((u) => u.key === 'zhang_fei')!;
     expect([zhang.x, zhang.y]).toEqual(lv.deploy!.slots[1]);
   });
@@ -580,7 +581,7 @@ describe('战场事件', () => {
       const { b } = newBattle(level('c4_s0_b5')!, 1, {}, { deploy: ['liu_bei'], flags: { orig_f58: alive } });
       const liu = b.units.find((u) => u.key === 'liu_bei')!;
       liu.x = 9;
-      liu.y = 10;
+      liu.y = 12; // (9,10) 已有弓兵，使用援军触发区内的空格。
       doWait(b, liu.slot);
       const savior = b.units.find((u) => u.key === 'person_372');
       expect(!!savior?.on, `orig_f58=${alive}`).toBe(!!alive);
@@ -595,6 +596,7 @@ describe('战场事件', () => {
       const dramas = evs.filter((e) => e.t === 'drama');
       expect(dramas.some((e) => scene(e.scene).some((s) => s.t === 'duel' && s.a === 'person_372' && s.b === 'cao_ren'))).toBe(true);
       expect(boss.on).toBe(false);
+      expect(evs.filter(e => e.t === 'exp' && e.gain === 50)).toHaveLength(b.units.filter(u => u.on && u.slot < 15 && u.mode === 7).length);
     }
   });
 
@@ -729,10 +731,10 @@ describe('标志判定', () => {
 describe('首战：汜水關', () => {
   const first = (): Battle => newBattle(level('c0_s0_b5')!, 1, {}, { deploy: ['guan_yu', 'zhang_fei'] }).b;
 
-  it('关张二人从东侧出兵位出发，华雄在西，30 回合上限', () => {
+  it('刘关张三人从东侧出兵位出发，华雄在西，30 回合上限', () => {
     const b = first();
     expect([b.w, b.h, level('c0_s0_b5')!.turnLimit]).toEqual([28, 16, 30]);
-    expect(b.units.filter((u) => u.mode === 7).map((u) => u.name)).toEqual(['關羽', '張飛']);
+    expect(b.units.filter((u) => u.mode === 7).map((u) => u.name)).toEqual(['關羽', '張飛', '劉備']);
     expect(b.units.find((u) => u.commander)!.name).toBe('華雄');
     expect(b.objective).toContain('華雄');
   });

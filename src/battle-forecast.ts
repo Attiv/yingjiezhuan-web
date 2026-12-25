@@ -11,7 +11,9 @@ export function attackForecast(b: Battle, a: Unit, d: Unit) {
   const counter = !d.confused && (special ? attackTargets(b, d).includes(a)
     : dmg < d.hp && d.str > 0 && TB.subtype[d.cls] === 0 && [0, 2, 5].includes(TB.subtype[a.cls]));
   const block = special && !hasSkill(b.combatMode, a, 'sure-hit') ? blockChance(d.lead, d.confused) : 0;
-  const result = special ? `格挡 ${block}% · 技能另计` : dmg === d.hp ? '可击退' : `剩余兵力 ${d.hp - dmg}`;
+  const result = special ? `格挡 ${block}% · 技能另计` : dmg === d.hp ? '可击退'
+    : d.confused && morale >= d.morale ? '士气耗尽，混乱溃退'
+    : morale >= d.morale ? '士气耗尽，可能混乱溃退' : `剩余兵力 ${d.hp - dmg}`;
   return `${d.name} · 基础伤害 ${dmg}\n士气 −${morale} · ${counter ? '可能反击' : '无反击'}\n${result}`;
 }
 

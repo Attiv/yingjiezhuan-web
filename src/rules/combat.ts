@@ -254,7 +254,9 @@ function attackOne(b: Battle, a: Unit, d: Unit, id: number, evs: Ev[], fromItem:
   const tier = TB.strategyCategory[id];
   const bound = a.int + idiv(a.level * a.int, 100);
   let threshold = idiv(d.int + idiv(d.level * d.int, 100), 4);
-  let dmg = ((fromItem ? 0 : 2 * (a.int + idiv(a.level * a.int, 50))) - (d.int + idiv(d.level * d.int, 50)) + (4 * tier + family + 2) * 100) & 0xffff;
+  const base = (4 * tier + family + 2) * 100 - (d.int + idiv(d.level * d.int, 50));
+  // 道具没有施计者加成。防御超过威力时，负数不能回绕为数万点伤害。
+  let dmg = fromItem ? Math.max(1,base) : (base + 2 * (a.int + idiv(a.level * a.int, 50))) & 0xffff;
   if ([12, 15, 18].includes(d.cls)) (threshold = (threshold * 2) & 0xffff), (dmg = idiv(dmg, 2));
   if ((family === 0 && terrainAt(b, d.x, d.y) === 1) || (family === 1 && isRain(b.weather))) dmg += idiv(dmg, 4);
   const roll = rand(b, bound) & 0xff;
@@ -266,7 +268,8 @@ function attackOne(b: Battle, a: Unit, d: Unit, id: number, evs: Ev[], fromItem:
   const gain = ok ? expGain(a, d, amount) : 0;
   d.hp -= amount;
   evs.push({ t: 'cast', a: a.slot, d: d.slot, id, ok, dmg: amount, morale });
-  if (ok && !lethal) setMorale(b, d, d.morale - morale, evs);
+  // 零伤害不属于补给，不应触发满士气的恢复判定。
+  if (ok && !lethal && morale > 0) setMorale(b, d, d.morale - morale, evs);
   addExp(a, gain, evs);
   retire(b, d, evs, a);
 }
@@ -410,5 +413,8 @@ export function useItem(b: Battle, d: Unit, spec: ItemSpec, evs: Ev[]): void {
   if (spec.morale) {
     setMorale(b, d, d.morale + Math.min(100 - d.morale, spec.morale + rand(b, idiv(spec.morale, 10))), evs);
   }
-  evs.push({ t: 'recover', slot: d.slot, hp: d.hp - hp0, morale: d.morale - m0 });
+  if (d.hp !== hp0 || d.morale !== m0)
+    evs.push({ t: 'recover', slot: d.slot, hp: d.hp - hp0, morale: d.morale - m0 });
+  else if (d.confused && spec.morale)
+    evs.push({ t: 'recover', slot: d.slot, hp: 0, morale: 0, stillConfused: true });
 }

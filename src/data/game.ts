@@ -1,7 +1,9 @@
-import { registerLevel, setItemTable, setTerrainTable, type BattleEvent, type Deploy, type Level, type UnitInit } from '../rules/turn';
+import { campaignSteps, campaignDeployment, campaignEvents, finishCampaignLevel } from './campaign-fixes';
+import { deploymentBlock, registerLevel, reserveDefectors, setItemTable, setTerrainTable, type BattleEvent, type Deploy, type Level, type UnitInit } from '../rules/turn';
 import type { Script, Step } from '../story';
 import type { Battle, Roster } from '../rules/types';
 import raw from './game.json';
+import { initialOrder } from './army-orders';
 
 /** game.json 的结构：生成脚本的输出，字段按下面的接口读，多出来的键不用管。 */
 interface BUnitData {
@@ -39,7 +41,7 @@ const G = raw as unknown as GameData;
 
 /** 地形名（原版数据里的英文名）→ 地形码（tables.json 的顺序）。 */
 const TERRAIN: Record<string, number> = {
-  plain: 0, forest: 1, mountain: 2, river: 3, bridge: 4, wall: 5, castle: 6, grass: 7, village: 8,
+  closed_gate: 5, plain: 0, forest: 1, mountain: 2, river: 3, bridge: 4, wall: 5, castle: 6, grass: 7, village: 8,
   cliff: 9, gate: 10, wasteland: 11, fence: 12, fort: 13, barracks: 14, granary: 15, treasury: 16,
   house: 17, fire: 18, water: 19,
 };
@@ -60,7 +62,7 @@ function init(u: BUnit, slot: number, group?: string): UnitInit {
   return {
     slot, key: u.key, name: u.name, face: u.face, cls: u.cls, level: u.level,
     lead: u.lead, str: u.str, int: u.int, x: u.x, y: u.y, mode: u.side === 'player' ? 7 : u.mode,
-    goal: u.goal ?? undefined, items: u.items,
+    goal: u.goal ?? undefined, targetKey: u.target ?? undefined, items: u.items,
     commander: u.commander, group, off: !!group, requiresFlag: u.requiresFlag,
   };
 }
@@ -79,7 +81,8 @@ export function level(id: string): Level | undefined {
   const units: UnitInit[] = [];
   // 友军占 0–14 的高位，出征的我军占 0 起的低位；两拨增援夹在中间，互不撞槽
   ally.forEach((u, i) => units.push(init(u, 15 - ally.length + i)));
-  let nextFriend = b.deploy.max;
+  const deploy: Deploy = campaignDeployment(id, b.deploy);
+  let nextFriend = Math.max(b.deploy.max, deploy.max);
   let nextEnemy = 15 + enemy.length;
   enemy.forEach((u, i) => units.push(init(u, 15 + i)));
   for (const [group, list] of Object.entries(b.groups)) {
@@ -88,27 +91,58 @@ export function level(id: string): Level | undefined {
       units.push(it);
     }
   }
-  const deploy: Deploy = {
-    max: Math.min(b.deploy.max, b.deploy.slots.length),
-    required: b.deploy.required,
-    forbidden: b.deploy.forbidden,
-    slots: b.deploy.slots as [number, number][],
-  };
   const lv: Level = {
     id, name: b.name, goal: b.goal, turnLimit: b.turnLimit, w: map.w, h: map.h, terrain: map.terrain as number[],
     units, reward: b.reward, map: `maps/${b.map}.png`, tokens: 'tokens.png',
     bgm: b.bgm, bgmEnemy: b.bgmEnemy,
     deploy, candidates: TEMPLATE,
     victory: b.victory as Level['victory'], defeat: b.defeat as Level['defeat'],
-    events: b.events as BattleEvent[], treasures: b.treasures, triggers: [],
+    events: campaignEvents(id, b.events as BattleEvent[]), treasures: b.treasures, triggers: [],
   };
+  finishCampaignLevel(lv, TEMPLATE, uid => {
+    const { name, face, cls, level, lead, str, int, items } = G.persons[uid] as BUnitData;
+    return { slot:0, key:'person_' + uid, name, face, cls, level, lead, str, int, items, x:0, y:0, mode:1 };
+  }, b.deploy.slots);
+  for (const u of lv.units) u.mode = initialOrder(id, u.slot, u.mode, u.key, u.targetKey);
   registerLevel(lv);
   return (built[id] = lv);
 }
 
 /** 旧档可能把固定出场或增援的我军误存成自动行动，只恢复这些部队的控制权。 */
-export function restoreBattleControl(b: Battle): void {
-  const units = level(b.level)?.units ?? [];
+export function restoreBattleControl(b: Battle, roster: Roster = {}): void {
+  const lv = level(b.level);
+  if (!lv) return;
+  reserveDefectors(b,lv,roster);
+  if (b.level === 'c4_s0_b5' && b.vars.__spawned_original_6_savior) b.vars.xiangyangSaviorArrived = 1;
+  if (b.objective === G.battles[b.level].goal) b.objective = lv.goal;
+  const units = lv.units;
+  // 只修复尚未经过敌方行动的旧开局档。中途档保留新的命令和已退场的目标。
+  if (!b.armyOrdersVersion) {
+    if (b.round === 1 && b.stage === 'player') {
+      const ordered = new Set<string>();
+      const collect = (actions: BattleEvent['actions']) => {
+        for (const a of actions) {
+          if (a.op === 'ai') ordered.add(a.target);
+          if (a.op === 'when') collect(a.actions);
+        }
+      };
+      lv.events?.forEach((e,i) => { if (b.flags.includes('event:'+i)) collect(e.actions); });
+      for (const u of b.units) {
+        if (u.trainerCopy || u.mode === 7 || u.target != null || ordered.has(u.key ?? u.name)) continue;
+        const initial = units.find(v => v.slot === u.slot && v.key === u.key);
+        if (!initial || initial.mode === 7) continue;
+        if (initial.targetKey) {
+          const goal = b.units.find(v => v.on && !v.trainerCopy && v.key === initial.targetKey &&
+            (v.slot < 15) !== (u.slot < 15));
+          if (!goal) continue;
+          u.target = goal.slot;
+        }
+        u.mode = initial.mode;
+      }
+    }
+    b.armyOrdersVersion = 1;
+  }
+  if (lv.id.startsWith('c4_s2_b3') && b.flags.includes('event:0')) b.terrain[23*b.w+22] = TERRAIN.closed_gate;
   for (const u of b.units) {
     if (!u.trainerCopy && units.some((t) => t.slot === u.slot && t.key === u.key && t.mode === 7)) u.mode = 7;
   }
@@ -118,9 +152,15 @@ export function restoreBattleControl(b: Battle): void {
 export const hasLevel = (id: string) => !!G.battles[id];
 
 export const TITLE = G.title;
-export const SCRIPT: Script = { id: 'yingjiezhuan', title: G.title, steps: G.steps };
+export const SCRIPT: Script = { id: 'yingjiezhuan', title: G.title, steps: campaignSteps(G.steps) };
 /** 战场中间插播的一幕剧。 */
-export const scene = (id: string): Step[] => G.scenes[id] ?? [];
+const localScenes: Record<string, Step[]> = {
+  local_guangchuan_duel: [{t:'duel',a:'guan_yu',b:'feng_ji',acts:[
+    {side:'left',act:'charge'}, {side:'left',act:'strike',n:1},
+    {side:'right',act:'fall'}, {side:'left',act:'back'},
+  ]}],
+};
+export const scene = (id: string): Step[] => localScenes[id] ?? G.scenes[id] ?? [];
 
 /** 说话人头像（相对 assets 的路径）。查不到就没有头像。 */
 export const faceOf = (who: string): string | undefined => G.faces[who];
@@ -164,7 +204,7 @@ const displayTrigger = (trigger: BattleEventData['trigger']): string => {
 
 /** 从关卡事件引用的剧情场景中提取实际单挑步骤，不手工维护重复名单。 */
 export function battleGuide(id: string): BattleGuide | undefined {
-  const battle = G.battles[id];
+  const battle = level(id);
   if (!battle) return undefined;
   const duels: DuelGuide[] = [];
   const seen = new Set<string>();
@@ -172,9 +212,9 @@ export function battleGuide(id: string): BattleGuide | undefined {
     ...(action.op === 'drama' && action.scene ? [action.scene] : []),
     ...(action.actions ? scenesIn(action.actions) : []),
   ]);
-  for (const event of battle.events) {
+  for (const event of battle.events ?? []) {
     for (const sceneId of scenesIn(event.actions)) {
-      for (const step of G.scenes[sceneId] ?? []) {
+      for (const step of scene(sceneId)) {
         if (step.t !== 'duel') continue;
         const trigger = displayTrigger(event.trigger);
         const key = `${step.a}:${step.b}:${trigger}`;
@@ -191,13 +231,13 @@ export function battleGuide(id: string): BattleGuide | undefined {
 export function defaultDeploy(id: string, party: string[], roster: Roster = {}): string[] {
   const lv = level(id);
   if (!lv?.deploy) return [];
-  const { max, required, forbidden } = lv.deploy;
+  const { max, required } = lv.deploy;
   const out = [...required.filter((k) => TEMPLATE[k])];
   const ranked = [...party].sort((a, b) =>
     (roster[b]?.level ?? TEMPLATE[b]?.level ?? 0) - (roster[a]?.level ?? TEMPLATE[a]?.level ?? 0));
   for (const k of ranked) {
     if (out.length >= max) break;
-    if (forbidden.includes(k) || out.includes(k) || !TEMPLATE[k]) continue;
+    if (deploymentBlock(lv.deploy, k) || out.includes(k) || !TEMPLATE[k]) continue;
     out.push(k);
   }
   return out.slice(0, max);

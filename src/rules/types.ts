@@ -6,6 +6,7 @@ export type Flag = string | number | boolean;
 /** 一支部队。槽位沿用原版：0–14 我方（我军 + 友军），15–44 敌军。 */
 export interface Unit {
   slot: number;
+  joinedAtLevel?: number; // 临阵归降的初始等级，用于战后统计
   key?: string; // 武将 id；杂兵与名字相同
   name: string;
   face: string; // 头像与棋子素材键
@@ -50,6 +51,7 @@ export type CombatMode = 'normal' | 'special';
 /** 完整战斗状态：整个对象可直接 JSON 序列化，就是存档内容。 */
 export interface Battle {
   level: string;
+  armyOrdersVersion?: number; // 老存档没有记录战前命令的解析版本
   w: number;
   h: number;
   terrain: number[];
@@ -83,9 +85,10 @@ export type Ev =
   /** 起势：施法者抬手的演出。一次施法只发一条，多个目标共用。 */
   | { t: 'castbegin'; slot: number; id: number }
   | { t: 'cast'; a: number; d: number; id: number; ok: boolean; dmg: number; morale: number }
-  | { t: 'aid'; a: number; d: number; id: number; ok: boolean; hp: number; morale: number }
+  | { t: 'aid'; a: number; d: number; id: number; ok: boolean; hp: number; morale: number; confusion?: 'new' | 'ongoing' | 'cleared' }
   | { t: 'exp'; slot: number; gain: number; levels: number; learned: number[] }
-  | { t: 'recover'; slot: number; hp: number; morale: number }
+  | { t: 'recover'; slot: number; hp: number; morale: number; stillConfused?: boolean }
+  | { t: 'morale'; slot: number; delta: number }
   | { t: 'hp'; slot: number; delta: number }
   | { t: 'confuse'; slot: number; on: boolean }
   | { t: 'retreat'; slot: number }
@@ -96,7 +99,7 @@ export type Ev =
   | { t: 'objective'; text: string }
   | { t: 'drama'; scene: string }
   | { t: 'duel'; a: number; d: number }
-  | { t: 'gain'; slot: number; text: string }
+  | { t: 'gain'; full?: boolean; slot: number; text: string }
   /** 把道具交给身边的友军 / 扔掉。 */
   | { t: 'give'; a: number; d: number; item: number }
   | { t: 'drop'; slot: number; item: number }

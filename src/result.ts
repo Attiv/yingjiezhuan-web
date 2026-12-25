@@ -60,7 +60,7 @@ export function tally(b: Battle, o: TallyOpts): ResultTally {
       return {
         key, name: u.name, cls: u.cls, className: TB.classNames[u.cls] ?? '',
         level: u.level, exp: u.exp, hp: u.on ? u.hp : 0, maxHp: maxHp(u.cls, u.level),
-        on: u.on, up: Math.max(0, u.level - (o.before?.[key] ?? u.level)),
+        on: u.on, up: Math.max(0, u.level - (u.joinedAtLevel ?? o.before?.[key] ?? u.level)),
       };
     });
   return { won, gold, reward, found: Math.max(0, gold - reward), rows, rounds: Math.min(b.round, o.turnLimit) };

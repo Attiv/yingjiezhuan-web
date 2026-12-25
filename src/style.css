@@ -243,8 +243,9 @@ button { touch-action: manipulation; }
   color: var(--ink); background: rgba(138, 207, 255, 0.28); border: 1px dashed var(--blue-hi); cursor: pointer; }
 .deploy .cell:hover { background: rgba(255, 207, 85, 0.4); }
 .deploy .cell.on { background: rgba(255, 207, 85, 0.5); border: 1px solid var(--gold); }
+.deploy .cell.on:disabled { background: #833730dc; border-color: #ffcba0; opacity: 1; cursor: default; color: #fff5d1; }
 .deploy .cell b { font-weight: normal; }
-.deploy .queue { display: grid; gap: 4px; width: 168px; align-content: start; }
+.deploy .queue { max-height: 384px; overflow-y: auto; display: grid; gap: 4px; width: 168px; align-content: start; }
 .deploy .queue .row { display: flex; justify-content: space-between; gap: 6px; border-bottom: 1px solid var(--blue); }
 .deploy .queue .row i { font-style: normal; color: var(--dim); }
 .deploy .queue .row.on i { color: var(--gold); }
@@ -660,3 +661,8 @@ body.touch.compact-battle #stage #unit .unit-skill-actions h3 { font-size: calc(
 #unit .unit-skill-actions h3 { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; column-gap: 3px; }
 #unit .unit-block { color: var(--gold); white-space: nowrap; }
 body.touch.compact-battle #stage #unit .unit-skill-actions { margin-top: 2px; padding: 0; }
+
+.guide-hints summary { color: var(--gold); cursor: pointer; padding: 6px 0; }
+.guide-hints .guide-duels li { grid-template-columns: minmax(100px, 1fr) 2fr; }
+.guide-hints .guide-duels li span { text-align: left; line-height: 1.5; }
+#menu button:focus-visible, #talk button:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }

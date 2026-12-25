@@ -14,7 +14,7 @@ export const CAMPAIGN: Script = {
       t: 'choice', who: '刘备', text: '出阵之前，要不要再听一遍军令？',
       options: [{ label: '听', set: { briefed: true } }, { label: '不必了', goto: 'march' }],
     },
-    { t: 'text', text: '左键选择部队、移动、下令；右键或 Esc 取消；方向键卷动地图；回车结束回合。' },
+    { t: 'text', text: '左键选择部队，方向键选格，空格或回车确认，Esc 或右键返回，N 换将，E 结束回合，S 存档。' },
     { t: 'label', name: 'march' },
     { t: 'say', who: '刘备', text: '二弟、三弟，随我出阵。' },
     { t: 'battle', level: 'sishui' }, // 没写 lose：败了重打

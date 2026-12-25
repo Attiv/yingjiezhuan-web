@@ -40,12 +40,16 @@ describe('修改器', () => {
     copy.items.push(30);
     Object.assign(st.roster, harvest(b));
     const saved = JSON.parse(JSON.stringify(st));
-    const next = newBattle({ ...lv, id: 'trainer-recruit-events', victory: [{ kind: 'unit', target: 'hua_xiong' }],
-      triggers: [{ flag: 'copy-must-not-trigger', who: enemy.name, at: lv.deploy!.slots[1], effects: [{ op: 'gold', n: 1 }] }],
+    // 汜水关原有三格全部固定，给这张测试地图另加一个自由格。
+    const extra: [number, number] = [22, 10];
+    const deploy = { ...lv.deploy!, max: 4, slots: [...lv.deploy!.slots, extra] };
+    const next = newBattle({ ...lv, deploy, id: 'trainer-recruit-events', victory: [{ kind: 'unit', target: 'hua_xiong' }],
+      triggers: [{ flag: 'copy-must-not-trigger', who: enemy.name, at: extra, effects: [{ op: 'gold', n: 1 }] }],
     }, 2, saved.roster, { deploy: ['liu_bei', 'hua_xiong'] }).b;
     expect(next.units.find((u) => u.slot < 15 && u.key === 'hua_xiong')).toMatchObject({ level: copy.level, items: copy.items, trainerCopy: true });
     expect(next.units.find((u) => u.slot >= 15 && u.key === 'hua_xiong')).toMatchObject({ level: before.level, items: before.items });
     const friend = next.units.find((u) => u.slot < 15 && u.key === 'hua_xiong')!;
+    expect([friend.x, friend.y]).toEqual(extra);
     doWait(next, friend.slot);
     expect(next.flags).not.toContain('copy-must-not-trigger');
     const events = next.flags.filter((flag) => flag.startsWith('event:'));
